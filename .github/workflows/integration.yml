@@ -47,7 +47,7 @@ jobs:
         include:
           - frappe: '15'
             ref: version-15
-            python: '3.10'
+            python: '3.11'
           - frappe: '15.83.0'
             ref: v15.83.0
             python: '3.10'
@@ -149,6 +149,8 @@ jobs:
             test_safe_report_self_contained_on_real_bench
             test_janitor_sweeps_actually_delete
             test_managed_artifact_boundaries
+            test_index_suggestions_statement_count
+            test_api_hardening
         run: |
           set -uo pipefail
           BENCH_DIR="${RUNNER_TEMP}/frappe-bench"

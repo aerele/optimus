@@ -10,6 +10,7 @@ recording-count safety cap that keeps inline analyze under the gunicorn timeout.
 """
 
 import inspect
+from types import SimpleNamespace
 
 import pytest
 
@@ -158,14 +159,14 @@ def test_enqueue_analyze_swallows_inline_failure(monkeypatch):
 
 
 def test_stop_returns_final_status_when_inline(monkeypatch):
-	"""Source-inspection guard: stop() must read the final status off the Optimus
+	"""Source-inspection guard: stop() (via _stop_result) must read the final status off the Optimus
 	Session doc after inline analyze runs, so a failed inline analyze doesn't
 	report Ready to the widget."""
 	import inspect
 
 	from optimus import api
 
-	src = inspect.getsource(api.stop)
+	src = inspect.getsource(api._stop_result)
 	assert "final_status" in src or "\"status\"" in src
 	# Must read the status from the doc via frappe.db.get_value.
 	assert "get_value" in src
@@ -325,7 +326,11 @@ def test_stop_flags_an_empty_inline_session(monkeypatch, row, expected):
 	monkeypatch.setattr(api.session, "get_active_session_for", lambda user: "s")
 	monkeypatch.setattr(api.ratelimit, "enforce_user_rate_limit", lambda *a, **kw: None)
 	monkeypatch.setattr(api, "_stop_session", lambda user, active: ("doc", True))
-	monkeypatch.setattr(api.frappe.db, "get_value", lambda *a, **kw: row, raising=False)
+	# Replace frappe.db wholesale rather than patching an attribute on it. On a real
+	# bench frappe.db is an unbound LocalProxy, so touching an attribute dereferences
+	# the unbound frappe.local and raises during setup. The CI stub exposes frappe.db
+	# as a SimpleNamespace, so replacing the whole object works in both environments.
+	monkeypatch.setattr(api.frappe, "db", SimpleNamespace(get_value=lambda *a, **kw: row))
 	out = api.stop()
 	assert out["status"] == row[0]
 	assert out["empty"] is expected

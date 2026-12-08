@@ -11,7 +11,7 @@ from optimus import redis_keys
 from optimus.line_profile import capture
 from optimus.tests.phase2_cache_fake import Cache
 
-pytestmark = pytest.mark.rq
+pytestmark = [pytest.mark.rq, pytest.mark.usefixtures("suite_functions_are_user_code")]
 
 
 
@@ -46,6 +46,63 @@ def test_stop_loses_a_race_without_deleting_new_capture(env):
 	cache.before_execute = lambda: cache.set_value(redis_keys.lp_active("fake-user"), "new-run")
 	capture.stop_line_profile_pass("old-run", "fake-user")
 	assert cache.get_value(redis_keys.lp_active("fake-user")) == "new-run"
+
+
+def _renew_during_execute(cache, times):
+	"""A profiled request's EXPIRE touches the key between WATCH and EXEC."""
+	key = cache.make_key(redis_keys.lp_active("fake-user"))
+	left = [times]
+	def touch():
+		if left[0]:
+			left[0] -= 1
+			cache.versions[key] = cache.versions.get(key, 0) + 1
+	cache.before_execute = touch
+	return left
+
+
+def test_stop_retries_after_a_renewal_and_clears_the_run(env):
+	cache, _local = env
+	cache.set_value(redis_keys.lp_active("fake-user"), "old-run")
+	left = _renew_during_execute(cache, 2)
+	assert capture.stop_line_profile_pass("old-run", "fake-user") is True
+	assert cache.get_value(redis_keys.lp_active("fake-user")) is None
+	assert left == [0]
+
+
+def test_stop_logs_when_the_key_never_settles(env, monkeypatch):
+	from optimus import safe_call
+	cache, _local = env
+	cache.set_value(redis_keys.lp_active("fake-user"), "old-run")
+	_renew_during_execute(cache, capture.STOP_ATTEMPTS)
+	monkeypatch.setattr(capture.time, "sleep", lambda pause: None)
+	logged = []
+	monkeypatch.setattr(safe_call, "log_error_line", logged.append)
+	assert capture.stop_line_profile_pass("old-run", "fake-user") is False
+	assert cache.get_value(redis_keys.lp_active("fake-user")) == "old-run"
+	assert len(logged) == 1 and "old-run" in logged[0]
+
+
+def test_stop_pauses_between_attempts_only_after_a_conflict(env, monkeypatch):
+	cache, _local = env
+	slept = []
+	monkeypatch.setattr(capture.time, "sleep", slept.append)
+	cache.set_value(redis_keys.lp_active("fake-user"), "old-run")
+	assert capture.stop_line_profile_pass("old-run", "fake-user") is True
+	assert slept == []
+	cache.set_value(redis_keys.lp_active("fake-user"), "old-run")
+	_renew_during_execute(cache, 2)
+	assert capture.stop_line_profile_pass("old-run", "fake-user") is True
+	assert len(slept) == 2 and all(0 < pause <= 0.1 for pause in slept)
+
+
+def test_stop_that_finds_another_run_does_not_log(env, monkeypatch):
+	from optimus import safe_call
+	cache, _local = env
+	cache.set_value(redis_keys.lp_active("fake-user"), "new-run")
+	logged = []
+	monkeypatch.setattr(safe_call, "log_error_line", logged.append)
+	assert capture.stop_line_profile_pass("old-run", "fake-user") is False
+	assert logged == []
 
 
 def test_missing_source_snapshot_is_an_error(env):
@@ -196,6 +253,47 @@ def sample_target():
 	return 1
 
 
+alias_target = sample_target
+
+
+def test_two_spellings_of_one_function_are_captured_once(env):
+	prepared = capture.prepare_line_profile_picks([
+		{"dotted_path": __name__ + ".sample_target", "source": "curated"},
+		{"dotted_path": __name__ + ".alias_target", "source": "freeform"},
+	])
+	assert [p["dotted_path"] for p in prepared.resolved] == [__name__ + ".sample_target"]
+	assert [p["dotted_path"] for p in json.loads(prepared.picks_json)] == [__name__ + ".sample_target"]
+	assert list(json.loads(prepared.source_json)) == [__name__ + ".sample_target"]
+
+
+def test_distinct_ineligible_picks_keep_their_own_reasons(env):
+	prepared = capture.prepare_line_profile_picks([
+		{"dotted_path": __name__ + ".sample_target"},
+		{"dotted_path": __name__ + ".missing_one"},
+		{"dotted_path": __name__ + ".missing_two"},
+	])
+	skipped = [p for p in prepared.resolved if not p["eligible"]]
+	assert [p["dotted_path"] for p in skipped] == [__name__ + ".missing_one", __name__ + ".missing_two"]
+	assert all(p["ineligible_reason"] for p in skipped)
+
+
+@pytest.mark.parametrize(("batches", "expected"), [([], False), (["[]"], True), (["[]", "[]"], True)])
+def test_has_samples_reads_the_sample_list_length(env, monkeypatch, batches, expected):
+	cache, _local = env
+	cache.data[cache.make_key(redis_keys.lp_samples("fake-run"))] = list(batches)
+	monkeypatch.setattr(cache, "llen", lambda key: len(cache.data.get(cache.make_key(key), [])), raising=False)
+	assert capture.has_samples("fake-run") is expected
+
+
+def test_has_samples_raises_when_redis_cannot_answer(env, monkeypatch):
+	cache, _local = env
+	def down(key):
+		raise ConnectionError("redis down")
+	monkeypatch.setattr(cache, "llen", down, raising=False)
+	with pytest.raises(ConnectionError):
+		capture.has_samples("fake-run")
+
+
 def test_server_expanded_library_pick_is_skipped_before_import(env, monkeypatch):
 	from optimus.line_profile import picker
 	resolve = picker.resolve_freeform
@@ -289,7 +387,7 @@ def test_preparation_stops_reading_when_cumulative_source_exceeds_budget(env, mo
 	from optimus.line_profile import picker
 	monkeypatch.setattr(capture, "MAX_CAPTURE_BYTES", 2000)
 	monkeypatch.setattr(picker, "resolve_freeform", lambda dotted: {
-		"dotted_path": dotted, "eligible": True, "qualname": "example", "file": "fake.py", "lineno": 1})
+		"dotted_path": dotted, "eligible": True, "qualname": "example", "file": "fake.py", "lineno": int(dotted.removeprefix("optimus.fn"))})
 	monkeypatch.setattr(capture, "_resolve_attr", lambda dotted: sample_target)
 	read = []
 	monkeypatch.setattr(capture, "_capture_source_lines", lambda fn: read.append(True) or [{"lineno": 1, "content": "x" * 800}])

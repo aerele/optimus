@@ -280,12 +280,17 @@
   /* Per-action breakdown: narrow numeric columns on the right, the
      Action column takes the remaining width and wraps long labels /
      URL paths / callsite lines via .tbl-clip. */
+  /* The table keeps a readable width and the box around it scrolls sideways,
+     so a narrow screen scrolls the table, never the whole page. Columns are wide
+     enough for their one-line headers. */
+  .table-scroll { overflow-x: auto; max-width: 100%; }
+  table.per-action-table { min-width: 840px; }
   table.per-action-table col.col-idx      { width: 32px; }
-  table.per-action-table col.col-type     { width: 96px; }
-  table.per-action-table col.col-duration { width: 88px; }
-  table.per-action-table col.col-queries  { width: 72px; }
-  table.per-action-table col.col-dbtime   { width: 72px; }
-  table.per-action-table col.col-slowest  { width: 88px; }
+  table.per-action-table col.col-type     { width: 104px; }
+  table.per-action-table col.col-duration { width: 104px; }
+  table.per-action-table col.col-queries  { width: 92px; }
+  table.per-action-table col.col-dbtime   { width: 140px; }
+  table.per-action-table col.col-slowest  { width: 124px; }
   /* col.col-action uses the remaining width implicitly (auto) */
 
   /* C.UT1: per-table totals row in <tfoot>. Subtle separator + heavier
@@ -350,20 +355,12 @@
   table.queries-flat-table col.col-idx      { width: 44px; }
   table.queries-flat-table col.col-num      { width: 110px; }
   table.queries-flat-table col.col-copies   { width: 60px; }
-  table.queries-flat-table col.col-function { width: 16%; }
-  table.queries-flat-table col.col-callsite { width: 28%; }
-  /* One line with an ellipsis; the full name stays in the text and title. */
-  table.queries-flat-table td.fn-cell code {
-    display: block;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    /* Room below the baseline so overflow:hidden doesn't clip underscores. */
-    line-height: 1.5;
-    padding-bottom: 2px;
-  }
-  @media print {
-    table.queries-flat-table td.fn-cell code { white-space: normal; overflow-wrap: anywhere; }
+  table.queries-flat-table col.col-callsite { width: 40%; }
+  /* The function name sits on its own line under the callsite path and wraps
+     rather than truncating, so it is always readable in full. */
+  table.queries-flat-table td.callsite-cell code { overflow-wrap: anywhere; }
+  table.queries-flat-table td.callsite-cell code.callsite-fn {
+    display: block; margin-top: 2px; color: var(--ink-soft);
   }
 
   /* Tight horizontal padding for the # column so 1-3 digit row
@@ -882,14 +879,15 @@
     background: var(--bg-paper); border: 1px solid var(--rule);
     border-radius: 6px; padding: 18px 20px;
   }
-  /* 340px label column (was 240px) so typical 47-49 char action labels
+  /* The name column takes all the space left over so long action labels
      like "POST /api/method/erpnext.accounts.utils.recompute" fit without
-     ellipsis. The bar track (1fr) auto-shrinks to make room; the bar's
-     relative scaling within its track is unchanged (still 100% of track
-     for the longest action). Duration column unchanged at 88px. */
+     ellipsis. The bar track is a fixed 200px; its relative scaling is
+     unchanged (100% of track for the longest action). Duration column is
+     88px. The severity label has its own 64px column so it never sits on
+     the bar. */
   .waterfall-row {
-    display: grid; grid-template-columns: 340px 1fr 88px;
-    gap: 12px; align-items: center; padding: 6px 0; font-size: 12.5px;
+    display: grid; grid-template-columns: minmax(0, 1fr) 200px 64px 88px;
+    gap: 12px; align-items: center; padding: 8px 0; font-size: 12.5px;
   }
   .waterfall-row + .waterfall-row { border-top: 1px solid var(--rule); }
   .waterfall-name {
@@ -897,16 +895,17 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .waterfall-track {
-    height: 18px; background: var(--bg-tint);
-    border-radius: 3px; position: relative; overflow: hidden;
+    height: 8px; background: var(--bg-tint);
+    border-radius: 4px; position: relative; overflow: hidden;
   }
   .waterfall-bar {
     position: absolute; height: 100%; background: var(--info);
-    border-radius: 3px; left: 0; top: 0;
+    border-radius: 4px; left: 0; top: 0;
   }
   .waterfall-bar.hot { background: var(--accent); }
   .waterfall-bar.bg  { background: var(--warn); }
   .waterfall-time {
+    grid-column: 4;
     font-family: var(--mono); font-size: 12px; text-align: right;
     color: var(--ink-soft); font-variant-numeric: tabular-nums;
   }
@@ -915,7 +914,7 @@
      reuses the --X-soft bg + --X text pairing so it's legible over any bar and
      passes AA in light + dark. */
   .bar-label {
-    position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+    grid-column: 3; justify-self: center; white-space: nowrap;
     font-family: var(--sans); font-size: 9px; font-weight: 700;
     text-transform: uppercase; letter-spacing: 0.04em;
     padding: 1px 5px; border-radius: 3px; line-height: 1.4;
@@ -923,9 +922,22 @@
   .bar-label.hot { background: var(--accent-soft); color: var(--accent); }
   .bar-label.bg  { background: var(--warn-soft); color: var(--warn); }
 
+  /* Just above the stacking breakpoint the fixed bar + label + duration
+     columns would squeeze the name column below what a typical action label
+     needs (e.g. "POST /api/method/erpnext.accounts.utils.recompute"), cutting
+     it off with an ellipsis. Slim the bar track here so the name keeps room;
+     the bar's relative scaling (100% of track for the longest action) is
+     unchanged, and the severity label keeps its own column. */
+  @media (max-width: 860px) and (min-width: 761px) {
+    .waterfall-row { grid-template-columns: minmax(0, 1fr) 120px 64px 88px; }
+  }
+
   /* Responsive - Phase C: stack the waterfall + action plan rows. */
   @media (max-width: 760px) {
-    .waterfall-row { grid-template-columns: 1fr; gap: 4px; }
+    .waterfall-row { grid-template-columns: 1fr auto; gap: 4px 12px; }
+    .waterfall-name, .waterfall-track { grid-column: 1 / -1; }
+    .bar-label { grid-column: 1; justify-self: start; }
+    .waterfall-time { grid-column: 2; }
     .action-step { grid-template-columns: 30px 1fr; }
     .action-step .gain {
       grid-column: 1 / -1; text-align: left; margin-top: 4px;
@@ -1567,11 +1579,28 @@
   }
   .row-finding strong { font-weight: 600; }
 
+  /* Text for screen readers only (the dash in a Self time cell). */
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+
   /* HOT-FRAMES - user-code rows get a yellow-tinted background to
      stand out from the framework rows the developer can't patch. */
   .hot-frames-table tr.is-hot td {
     background: rgba(254, 243, 199, 0.4);
   }
+  /* The hot-frames tables keep their single-line headers, so on a phone they are wider
+     than the card. Scroll the table inside this box so the page never scrolls sideways.
+     Same pattern as .phase2-func; paper cannot scroll, so print shows it in full. */
+  .hot-frames-scroll { max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
+  /* Phones draw overlay scrollbars that vanish, so the box keeps a visible bar and a hint. */
+  .hot-frames-scroll::-webkit-scrollbar { height: 8px; }
+  .hot-frames-scroll::-webkit-scrollbar-track { background: var(--bg-tint); }
+  .hot-frames-scroll::-webkit-scrollbar-thumb { background: var(--ink-mute); border-radius: 4px; }
+  .hot-frames-swipe-hint { display: none; margin: 4px 0 0; font-size: 12px; color: var(--ink-mute); }
+  @media (max-width: 600px) { .hot-frames-swipe-hint { display: block; } }
+  @media print { .hot-frames-scroll { overflow-x: visible; } .hot-frames-swipe-hint { display: none; } }
 
   /* EMPTY-STATE - green "✓ Clear" card shown when slowest-queries
      (or any future section) has no rows. */
@@ -1851,6 +1880,18 @@
   }
   @media (max-width: 760px) {
     .resource-grid { grid-template-columns: repeat(2, 1fr); }
+  }
+  /* Frontend: on a phone the tiles stack one per row, and the two wide tables scroll inside
+     their own box instead of widening the page. */
+  #frontend .resource-grid > .resource-card { min-width: 0; }
+  #frontend .rc-value { overflow-wrap: anywhere; }
+  #frontend .tscroll { overflow-x: auto; max-width: 100%; }
+  #frontend .tscroll > table { margin: 12px 0; }
+  #frontend .tscroll > table.xhr-timing-table { min-width: 640px; }
+  #frontend .tscroll > table.vitals-table { min-width: 640px; }
+  #frontend .vitals-table td:first-child { min-width: 150px; overflow-wrap: anywhere; }
+  @media (max-width: 480px) {
+    #frontend .resource-grid { grid-template-columns: minmax(0, 1fr); }
   }
 
   /* INDEX-REC CARDS - Phase I. One card per database table that has
@@ -2401,7 +2442,7 @@
         </div>
       {% endif %}
     </td>
-    <td><span class="type-tag{% if action.event_type == 'RQ Job' %} bg{% endif %}">{{ action.event_type }}</span></td>
+    <td><span class="type-tag{% if action.is_background_job %} bg{% endif %}">{{ action.event_type }}</span></td>
     {% set _ms = action.duration_ms or 0 %}
     {% set _pct = (_ms / max_ms * 100) if max_ms else 0 %}
     <td class="num bar-cell">
@@ -2533,15 +2574,24 @@
   </tr>
 {% endmacro %}
 
-{% macro hot_frame_row(row) %}
+{% macro hot_frame_row(row, show_self=false) %}
   {# v0.7.x Phase E: user-code rows get `is-hot` class so the
      `.hot-frames-table tr.is-hot td` CSS rule applies the
      yellow-tinted background. The flag is precomputed by
      renderer.build_hot_frames_table; defensive .get() in case the
-     dict was hand-built by an older test fixture. #}
+     dict was hand-built by an older test fixture.
+     show_self adds the Self time cell (user table only): the value when the row
+     recorded it (a measured 0 reads "0ms"), else a dash. #}
   <tr{% if row.is_hot %} class="is-hot"{% endif %}>
     <td class="fn-cell"><code>{{ row.display_name }}</code></td>
     <td class="num">{{ fmt_ms(row.total_ms) }}</td>
+    {% if show_self %}
+    {% if row.self_ms is number %}
+    <td class="num">{{ fmt_ms(row.self_ms) }}</td>
+    {% else %}
+    <td class="num"><span title="Self time not recorded for this report">-<span class="sr-only"> not recorded</span></span></td>
+    {% endif %}
+    {% endif %}
     <td class="num">{{ row.occurrences }}</td>
     <td class="num">{{ row.distinct_actions }}</td>
   </tr>
@@ -2977,9 +3027,9 @@
         <div class="waterfall-name" title="{{ row.name }}">{{ row.name }}</div>
         <div class="waterfall-track">
           <div class="waterfall-bar{% if row.kind == 'hot' %} hot{% elif row.kind == 'bg' %} bg{% endif %}" style="width: {{ row.width_pct }}%;"></div>
-          {# a11y: redundant text label so severity survives without colour. #}
-          {% if row.kind == 'hot' %}<span class="bar-label hot">High</span>{% elif row.kind == 'bg' %}<span class="bar-label bg">BG job</span>{% endif %}
         </div>
+        {# a11y: redundant text label so severity survives without colour. Sits in its own column, beside the bar. #}
+        {% if row.kind == 'hot' %}<span class="bar-label hot">High</span>{% elif row.kind == 'bg' %}<span class="bar-label bg">BG job</span>{% endif %}
         <div class="waterfall-time{% if row.is_hot_text %} hot{% endif %}">{{ row.duration_display }}</div>
       </div>
       {% endfor %}
@@ -3002,6 +3052,7 @@
          entries preserve the legacy action keys so action_row reads
          duration_ms / action_label / etc. unchanged. #}
       {% set _max_action_ms = (report_data.actions | map(attribute='duration_ms') | map('default', 0) | list | max) or 1 %}
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Per-action table">
       <table class="tbl-clip per-action-table data">
         <colgroup>
           <col class="col-idx">
@@ -3038,6 +3089,7 @@
           </tr>
         </tfoot>
       </table>
+      </div>
       <p class="small muted" style="font-style: italic; margin-top: 6px;">
         Note: <em>Slowest query</em> values are per-row maxes don't sum them.
         Use the <em>DB time</em> column when you want a column total.
@@ -3049,6 +3101,7 @@
       {% set _max_fw_ms = (report_data.actions_framework | map(attribute='duration_ms') | map('default', 0) | list | max) or 1 %}
       <details class="subsection">
         <summary class="small muted"><strong>{{ report_data.actions_framework | length }}</strong> framework action{{ "s" if report_data.actions_framework | length != 1 else "" }} (click to expand) - entry points in <code>frappe</code>, <code>erpnext</code> and friends; the developer can't easily patch these</summary>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Framework actions table">
         <table class="tbl-clip per-action-table data">
           <colgroup>
             <col class="col-idx">
@@ -3076,6 +3129,7 @@
           {% endfor %}
           </tbody>
         </table>
+        </div>
       </details>
       {% endif %}
     {% else %}
@@ -3349,6 +3403,8 @@
       Per-XHR timings from the browser joined to the matching server recording,
       plus Web Vitals (FCP, LCP, CLS) per page. Shows what the user actually
       felt - network overhead and page paint time that the server alone can't see.
+      Page-load timings (FCP, LCP, CLS, TTFB, DCL) are captured only for pages loaded after you press Record.
+      To include a page's load, reload it while recording.
     </p>
     {% set _fs = report_data.frontend.summary %}
     <div class="resource-grid">
@@ -3372,6 +3428,7 @@
 
     {% if report_data.frontend.xhr_matched %}
     <h3 style="margin-bottom: 8px;">Per-action XHR timing</h3>
+    <div class="tscroll">
     <table class="data tbl-clip xhr-timing-table">
       <colgroup>
         <col class="col-action">
@@ -3407,6 +3464,7 @@
         {% endfor %}
       </tbody>
     </table>
+    </div>
     {% endif %}
 
     {% if report_data.frontend.web_vitals %}
@@ -3416,6 +3474,7 @@
        classes (vital-good / vital-meh / vital-poor / vital-none) per
        web.dev thresholds. Closes the Phase I.5 partial-vitals loop:
        missing keys → vital-none + em-dash, computed in Python. #}
+    <div class="tscroll">
     <table class="data vitals-table">
       <thead>
         <tr>
@@ -3440,6 +3499,12 @@
         {% endfor %}
       </tbody>
     </table>
+    </div>
+    {% else %}
+    <p class="small muted frontend-empty">No page-load timings were captured in this session.</p>
+    {% endif %}
+    {% if _fs.dropped_rows %}
+    <p class="small muted frontend-dropped">{{ _fs.dropped_rows }} malformed browser timing row{{ "s were" if _fs.dropped_rows != 1 else " was" }} ignored.</p>
     {% endif %}
 
     {% if report_data.frontend.orphans %}
@@ -3499,22 +3564,32 @@
     </div>
     {% endif %}
     {% if report_data.hot_frames %}
+    {% set self_missing = report_data.hot_frames | rejectattr("self_ms", "number") | list %}
     <h3 class="hot-frames-group-title" id="hot-frames-app">Your app's code ({{ report_data.hot_frames | length }})</h3>
+    <p class="hot-frames-swipe-hint">Swipe the table sideways to see every column.</p>
+    <div class="hot-frames-scroll">
     <table class="data hot-frames-table">
       <thead>
         <tr>
           <th>Function</th>
-          <th class="num">Total time <small class="scope-tag">consolidated</small></th>
+          <th class="num" title="Time in the function including the functions it calls{% if not self_missing %}; recursion counted once{% endif %}.">Total time <small class="scope-tag">consolidated</small></th>
+          <th class="num" title="Time in the function's own lines, not in the functions it calls.{% if not self_missing %} The table is ordered by this column.{% endif %}">Self time</th>
           <th class="num" title="Sampler hits: proportional to call count but not exact. Use Line-Level Drilldown for a true call count.">Samples</th>
           <th class="num">Distinct actions</th>
         </tr>
       </thead>
       <tbody>
         {% for row in report_data.hot_frames %}
-          {{ hot_frame_row(row) }}
+          {{ hot_frame_row(row, true) }}
         {% endfor %}
       </tbody>
     </table>
+    </div>
+    {% if self_missing %}
+    <p class="small muted" id="hot-frames-self-note" style="margin: 6px 0 8px;">
+      Self time was not recorded for this report. Record the flow again with the current version to see it. The list is ordered by Total time, so it may not be the true top 20.
+    </p>
+    {% endif %}
     {% else %}
       <p class="small muted">No hot frames in your own app's code - all frames ran in framework code. Expand the block below to see what.</p>
     {% endif %}
@@ -3524,9 +3599,10 @@
       <summary class="small muted"><strong>{{ report_data.hot_frames_framework | length }}</strong> framework frame{{ "s" if report_data.hot_frames_framework | length != 1 else "" }} (click to expand) - <code>frappe</code>, <code>erpnext</code> and friends; the developer can't easily patch these</summary>
       <p class="small muted" style="margin: 6px 0 8px; font-style: italic;">
         Framework rows show <em>cumulative</em> time (includes nested
-        calls) wrapper self-time is sub-sampler-interval and
-        would round to 0ms otherwise.
+        calls), because a wrapper's own time is usually a small part of it.
       </p>
+      <p class="hot-frames-swipe-hint">Swipe the table sideways to see every column.</p>
+      <div class="hot-frames-scroll">
       <table class="data hot-frames-table">
         <thead>
           <tr>
@@ -3542,6 +3618,7 @@
           {% endfor %}
         </tbody>
       </table>
+      </div>
     </details>
     {% endif %}
   </section>
@@ -3640,7 +3717,6 @@
         <col class="col-action">
         <col class="col-num">
         <col class="col-copies">
-        <col class="col-function">
         <col class="col-callsite">
       </colgroup>
       <thead>
@@ -3649,7 +3725,6 @@
           <th>Action</th>
           <th class="num">Duration <small class="scope-tag">per hit</small></th>
           <th class="num">Copies</th>
-          <th>Function</th>
           <th>Callsite</th>
         </tr>
       </thead>
@@ -3660,8 +3735,7 @@
           <td>{{ r.action }}</td>
           <td class="num">{{ fmt_ms(r.duration, 1) }}</td>
           <td class="num">{% if r.copies and r.copies > 1 %}{{ r.copies }}×{% endif %}</td>
-          <td class="fn-cell">{% if r.function %}<code class="small" title="{{ r.function }}">{{ r.function }}</code>{% else %}<span class="muted">&mdash;</span>{% endif %}</td>
-          <td>{% if r.callsite %}<code class="small">{{ r.callsite }}</code>{% endif %}</td>
+          <td class="callsite-cell">{% if r.callsite %}<code class="small">{{ r.callsite }}</code>{% endif %}{% if r.function %}<code class="small callsite-fn" title="{{ r.function }}">{{ r.function }}</code>{% endif %}</td>
         </tr>
       {% endfor %}
       </tbody>
@@ -3829,6 +3903,9 @@
       &middot;
       <span class="warn-line">Admin report - contains sensitive data, internal use only</span>
     </p>
+    {% if own_excluded_note %}
+    <p class="own-excluded-note small muted" style="margin-top: 8px;">{{ own_excluded_note }}</p>
+    {% endif %}
     <p class="small" style="margin-top: 8px; color: var(--ink-mute);">
       Do NOT email, upload, or share this file externally without redacting
       it yourself. Query literals, request headers, form data and full

@@ -225,6 +225,17 @@ class TestOtherBucketSuppressed:
 		buckets = _bucket_findings_by_app(findings)
 		assert _OTHER_APP_LABEL not in [b["app"] for b in buckets]
 
+	def test_other_bucket_kept_when_suppression_off(self):
+		"""With suppress_no_callsite_bucket=False (the observational breakdown),
+		the anchorless 'Other (no callsite)' bucket is emitted as the tail
+		bucket instead of being dropped."""
+		findings = [
+			_finding(app_filename=None, title="anchorless"),
+			_finding("apps/myapp/foo.py", title="anchored"),
+		]
+		buckets = _bucket_findings_by_app(findings, suppress_no_callsite_bucket=False)
+		assert [b["app"] for b in buckets] == ["myapp", _OTHER_APP_LABEL]
+
 
 class TestBucketContents:
 	def test_bucket_preserves_input_order_within_app(self):

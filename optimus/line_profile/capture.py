@@ -17,17 +17,23 @@ under standalone pytest even when neither is installed; calling an impure
 function without its dependency raises ``RuntimeError``.
 """
 
+import ast
 import importlib
 import inspect
 import json
 import pickle
+import random
+import re
 import sys
 import threading
+import time
+import tokenize
 from dataclasses import dataclass
 from functools import wraps
 
 from optimus import redis_keys as _redis_keys
 from optimus.line_profile import diff
+from optimus.timing import SESSION_TTL_SECONDS
 
 # ---------------------------------------------------------------------------
 # Optional dependencies guarded so the pure layer loads everywhere
@@ -88,8 +94,8 @@ def _require_line_profiler() -> None:
 # byte-identical to the pre-v0.12.20 local helpers, so on-disk Redis
 # values from older bench versions resolve unchanged.
 
-SESSION_TTL_SECONDS = 10 * 60  # match phase-1's session TTL
 DATA_TTL_SECONDS = 24 * 60 * 60  # orphaned inputs must not survive indefinitely
+STOP_ATTEMPTS = 5
 
 
 # ---------------------------------------------------------------------------
@@ -167,9 +173,71 @@ def _resolve_attr(dotted_path: str):
 	return obj
 
 
+def _function_block(lines: list[str], code) -> list[dict]:
+	"""The function's own source rows, cut where ``inspect.getsourcelines`` would cut.
+
+	``lines`` carry no line ends, and tokenize reads an empty string as end of
+	file, so each line gets its newline back before ``getblock`` sees it.
+	"""
+	first = code.co_firstlineno
+	tail = [line + "\n" for line in lines[first - 1:]]
+	if first == 1 and tail:
+		tail[0] = tail[0].removeprefix("\ufeff")
+	try:
+		block = inspect.getblock(tail)
+	except (tokenize.TokenError, SyntaxError):
+		raise SourceUnavailable(_("its source could not be parsed")) from None
+	reason = _mismatch_reason(block, code)
+	if reason:
+		raise SourceUnavailable(reason)
+	return [{"lineno": first + i, "content": line[:-1]} for i, line in enumerate(block)]
+
+
+def _mismatch_reason(block: list[str], code) -> str | None:
+	"""Why the block is not this code object's own complete source, or None when it is."""
+	text = "".join(block)
+	short = code.co_firstlineno + len(block) - 1 < max(lineno for _start, _end, lineno in code.co_lines() if lineno)
+	if code.co_name == "<lambda>":
+		if short:
+			return _("its source spans several lines")
+		return None if "lambda" in text else _("its source no longer matches the code the server loaded")
+	if short:
+		return _("its source no longer matches the code the server loaded")
+	indented = text[:1].isspace()
+	try:
+		tree = ast.parse("if 1:\n" + text if indented else text)
+	except (SyntaxError, ValueError, RecursionError):
+		return _("its source could not be parsed")
+	head = (tree.body[0].body[0] if indented else tree.body[0]) if tree.body else None
+	if not isinstance(head, (ast.FunctionDef, ast.AsyncFunctionDef)):
+		return _("it is not a def statement")
+	if head.name != code.co_name:
+		return _("its source no longer matches the code the server loaded")
+	return None
+
+
+def _overlong_reason(fn) -> str | None:
+	"""Why a function over the per-pick line cap is refused, from its code object and before any parse."""
+	try:
+		code = getattr(inspect.unwrap(fn), "__code__", None)
+		if code is None:
+			return None
+		lines = (lineno for _start, _end, lineno in code.co_lines() if lineno)
+		last = max(lines, default=code.co_firstlineno)
+	except (OSError, TypeError, ValueError):
+		return None
+	if last - code.co_firstlineno + 1 > MAX_PICK_SOURCE_LINES:
+		return _("it is longer than {0} lines").format(MAX_PICK_SOURCE_LINES)
+	return None
+
+
 @_interrupt_boundary
 def _capture_source_lines(fn) -> list[dict]:
-	"""Snapshot only bounded, permitted on-disk source for the selected callable."""
+	"""Snapshot only bounded, permitted on-disk source for the selected callable.
+
+	An empty list means the source is outside the permitted boundary or unreadable;
+	``SourceUnavailable`` means it was read but is not this function's complete source.
+	"""
 	from optimus.renderer import source
 
 	try:
@@ -179,11 +247,9 @@ def _capture_source_lines(fn) -> list[dict]:
 		lines = source._source_lines(code.co_filename)
 		if not lines:
 			return []
-		first_lineno = code.co_firstlineno
-		source_lines = inspect.getblock(lines[first_lineno - 1:])
+		return _function_block(lines, code)
 	except (OSError, TypeError, ValueError):
 		return []
-	return [{"lineno": first_lineno + i, "content": line.rstrip("\n")} for i, line in enumerate(source_lines)]
 
 
 class CaptureInputError(ValueError):
@@ -198,6 +264,8 @@ MAX_CAPTURE_BYTES = 16 * 1024 * 1024
 MAX_SAMPLE_BATCHES = 10_000
 MAX_SAMPLE_RECORDS = 250_000
 MAX_SOURCE_LINES = 100_000
+MAX_PICK_SOURCE_LINES = 5_000
+MAX_SOURCE_LINE_CHARS = 20_000
 
 
 def _bounded_text(value, limit):
@@ -254,7 +322,7 @@ def _validate_captured_picks(picks):
 		for line in lines:
 			if (not isinstance(line, dict) or not _uint(line.get("lineno"), positive=True)
 				or line["lineno"] <= previous or not isinstance(line.get("content"), str)
-				or len(line["content"]) > 20_000):
+				or len(line["content"]) > MAX_SOURCE_LINE_CHARS):
 				raise CaptureInputError("Line profiling source snapshot is malformed")
 			previous = line["lineno"]
 
@@ -346,6 +414,27 @@ class CaptureError(Exception):
 	should communicate to the customer (e.g. all picks ineligible)."""
 
 
+class NoEligiblePickError(CaptureError):
+	"""Raised when none of the selected functions can be line-profiled. The manual path shows it to
+	the user; auto-arm treats it as "nothing to arm" (``analyze._arm_phase2``)."""
+
+
+class NoEligibleSource(NoEligiblePickError):
+	"""No selected function could be captured; ``skipped`` lists each with its reason."""
+
+	def __init__(self, message, skipped=()):
+		super().__init__(message)
+		self.skipped = list(skipped)
+
+
+class SourceUnavailable(CaptureError):
+	"""A selected function's source cannot be captured whole; ``reason`` says why."""
+
+	def __init__(self, reason):
+		super().__init__(reason)
+		self.reason = reason
+
+
 MAX_PICKS = 100
 
 
@@ -356,88 +445,263 @@ class PreparedCapture:
 	source_json: str
 
 
+def is_valid_dotted_path(dotted) -> bool:
+	return (isinstance(dotted, str) and 1 <= len(dotted) <= 500 and "." in dotted
+		and all(part.isidentifier() for part in dotted.split(".")))
+
+
 def validate_picks(picks):
 	if not isinstance(picks, list) or not 1 <= len(picks) <= MAX_PICKS:
 		raise CaptureError(_("Select between 1 and 100 functions to line-profile."))
 	for entry in picks:
-		dotted = entry.get("dotted_path") if isinstance(entry, dict) else None
-		if (not isinstance(dotted, str) or not 1 <= len(dotted) <= 500 or "." not in dotted
-			or not all(part.isidentifier() for part in dotted.split("."))):
+		if not is_valid_dotted_path(entry.get("dotted_path") if isinstance(entry, dict) else None):
 			raise CaptureError(_("Each selected function needs a valid dotted path."))
 		source = entry.get("source", "freeform")
 		if not isinstance(source, str) or source not in {"freeform", "curated", "auto_expand"}:
 			raise CaptureError(_("Each selected function needs a known source label."))
 
 
-@_interrupt_boundary
-def prepare_line_profile_picks(picks: list[dict], *, server_expanded=frozenset()) -> PreparedCapture:
-	"""Resolve and snapshot before acquiring SQL admission locks."""
-	_require_line_profiler()
+_PATH_IN_REASON_RE = re.compile(r"(?:[A-Za-z]:)?[/\\][^\s)'\"]*")
+
+
+def _no_eligible_pick_message(resolved: list[dict]) -> str:
+	"""The error for a run where no pick is eligible: up to five picks with their reasons, paths removed."""
+	reasons = [
+		f"{r['dotted_path']}: {_PATH_IN_REASON_RE.sub('...', str(r['ineligible_reason']))[:200]}"
+		for r in resolved[:5]
+		if r.get("ineligible_reason")
+	]
+	if not reasons:
+		return _("No selected function has eligible source. Check the selected paths.")
+	return _("No selected function can be line-profiled: {0}").format("; ".join(reasons))
+
+
+def _pick_source(fn) -> tuple[list[dict], str | None]:
+	"""The callable's whole source rows, or no rows and the reason they are unavailable."""
+	reason = _overlong_reason(fn) if fn else None
+	if reason:
+		return [], reason
+	try:
+		lines = _capture_source_lines(fn) if fn else []
+	except SourceUnavailable as exc:
+		return [], exc.reason
+	if not lines:
+		return [], _("it could not be read")
+	if any(len(line["content"]) > MAX_SOURCE_LINE_CHARS for line in lines):
+		return [], _("it has a line longer than {0} characters").format(MAX_SOURCE_LINE_CHARS)
+	return lines, None
+
+
+def skipped_functions(resolved, limit=None) -> list[dict]:
+	"""The skipped functions (the first ``limit``, or all) as ``{function, reason}`` for display.
+
+	``function`` is the full dotted path: the last segment alone cannot tell two apps' ``validate`` apart."""
+	skipped = [
+		{"function": r["dotted_path"], "reason": r.get("ineligible_reason") or ""}
+		for r in resolved if not r.get("eligible")
+	]
+	return skipped if limit is None else skipped[:limit]
+
+
+def _nothing_eligible(resolved, message: str | None = None) -> NoEligibleSource:
+	"""``message`` defaults to the plain text; the resolve-time error passes the per-pick reasons."""
+	return NoEligibleSource(
+		message or _("No selected function has eligible source. Check the selected paths."),
+		skipped_functions(resolved),
+	)
+
+
+def _skip_pick(pick: dict, reason: str) -> None:
+	pick["eligible"] = False
+	pick["ineligible_reason"] = reason
+
+
+def _pick_snapshot(pick: dict, *, skip: bool) -> list[dict] | None:
+	"""The pick's whole source rows, or None when a server-chosen pick is skipped.
+
+	A function the user chose that cannot be captured whole refuses the run, naming it.
+	"""
+	lines, reason = _pick_source(_resolve_attr(pick["dotted_path"]))
+	if reason is None:
+		return lines
+	if skip:
+		_skip_pick(pick, _("Its source is unavailable: {0}.").format(reason))
+		return None
+	raise CaptureError(
+		_("Source for {0} is unavailable. Reason: {1}. Restart the workers if its file changed, "
+			"or choose another function.").format(pick["dotted_path"], reason)
+	)
+
+
+def _pick_meta(resolved: dict) -> dict:
+	return {
+		"dotted_path": resolved["dotted_path"],
+		"qualname": resolved["qualname"],
+		"file": resolved["file"],
+		"first_lineno": resolved["lineno"],
+		"source": resolved["source"],
+	}
+
+
+def _refuse_over_limit(resolved: dict, *, server_chosen: bool, reason: str) -> None:
+	"""A server-chosen pick over a run limit is skipped; a user's pick refuses the run."""
+	if not server_chosen:
+		raise CaptureError(_("Selected source exceeds the capture limits. Select fewer functions."))
+	_skip_pick(resolved, reason)
+
+
+def _resolve_pick(dotted: str, server_chosen: bool) -> tuple[dict | None, str | None]:
+	"""``(meta, None)``, or ``(None, reason)`` for a pick that does not resolve.
+
+	A user's pick keeps the resolver's diagnostic and any other failure propagates. A
+	server-chosen pick is skipped with a fixed reason for every ordinary failure, so a raw
+	import error (which can hold file paths) is never stored or broadcast."""
 	from optimus.line_profile import picker
 
+	if not server_chosen:
+		try:
+			return picker.resolve_freeform(dotted), None
+		except picker.PickerError as exc:
+			return None, str(exc)
+	failure = None
+	try:
+		return picker.resolve_freeform(dotted), None
+	except Exception as exc:
+		_raise_if_interrupt(exc)
+		failure = _("It could not be found or imported.")
+	return None, failure
+
+
+def _drop_invalid_picks(eligible: list[dict], picks_meta: list[dict], snapshot: dict) -> list[dict]:
+	"""Keep the server-chosen picks whose captured source validates; skip the rest with a reason."""
+	by_path = {r["dotted_path"]: r for r in eligible}
+	kept = []
+	for meta in picks_meta:
+		try:
+			_validate_captured_picks([{**meta, "source_lines": snapshot[meta["dotted_path"]]}])
+		except CaptureInputError:
+			_skip_pick(by_path[meta["dotted_path"]], _("Its captured source could not be validated."))
+			del snapshot[meta["dotted_path"]]
+			continue
+		kept.append(meta)
+	return kept
+
+
+def _snapshot_picks(eligible: list[dict], *, server_chosen: bool) -> tuple[list[dict], dict]:
+	"""Source rows for each eligible pick, keeping the running line and byte totals within the run limits."""
+	snapshot: dict[str, list[dict]] = {}
+	metas: list[dict] = []
+	total_lines = total_bytes = 0
+	for resolved in eligible:
+		if total_lines >= MAX_SOURCE_LINES:
+			_refuse_over_limit(resolved, server_chosen=server_chosen,
+				reason=_("The run's source line limit was reached."))
+			continue
+		lines = _pick_snapshot(resolved, skip=server_chosen or resolved["source"] == "auto_expand")
+		if lines is None:
+			continue
+		meta = _pick_meta(resolved)
+		size = sum(len(json.dumps(part)) for part in (meta, resolved["dotted_path"], lines)) + 6
+		if total_lines + len(lines) > MAX_SOURCE_LINES or total_bytes + size > MAX_CAPTURE_BYTES:
+			_refuse_over_limit(resolved, server_chosen=server_chosen,
+				reason=_("The run's source size limit was reached."))
+			continue
+		total_lines += len(lines)
+		total_bytes += size
+		snapshot[resolved["dotted_path"]] = lines
+		metas.append(meta)
+	return metas, snapshot
+
+
+@_interrupt_boundary
+def prepare_line_profile_picks(
+	picks: list[dict], *, server_expanded=frozenset(), server_chosen=False,
+) -> PreparedCapture:
+	"""Resolve and snapshot before acquiring SQL admission locks.
+
+	``server_chosen`` is set only by server code that picked the functions itself:
+	a function it cannot read or fit is skipped with a reason instead of refusing the run.
+	"""
+	_require_line_profiler()
 	validate_picks(picks)
 	from optimus.renderer.source import _installed_apps
 	installed = _installed_apps()
-	if any(entry["dotted_path"].split(".", 1)[0] not in installed
+	if not server_chosen and any(entry["dotted_path"].split(".", 1)[0] not in installed
 		and entry["dotted_path"] not in server_expanded for entry in picks):
 		raise CaptureError(_("Select a function from an installed app."))
 	resolved: list[dict] = []
 	seen = set()
+	targets = set()
 	for entry in picks:
 		dotted = entry["dotted_path"]
 		if dotted in seen:
 			continue
 		seen.add(dotted)
 		if dotted.split(".", 1)[0] not in installed:
-			# Only the private, server-derived expansion set reaches this path.
+			# Only server-derived picks reach this path.
 			# Keep it visible as skipped; never import a library from client input.
-			resolved.append({"dotted_path": dotted, "source": "auto_expand", "eligible": False,
-				"ineligible_reason": _("This auto-expanded function is outside installed apps.")})
+			resolved.append({"dotted_path": dotted, "source": entry.get("source", "freeform"), "eligible": False,
+				"ineligible_reason": _("It is outside the installed apps.")})
 			continue
-		try:
-			meta = picker.resolve_freeform(dotted)
-		except picker.PickerError as exc:
+		meta, reason = _resolve_pick(dotted, server_chosen)
+		if reason is not None:
 			resolved.append({
 				"dotted_path": dotted,
 				"source": entry.get("source", "freeform"),
 				"eligible": False,
-				"ineligible_reason": str(exc),
+				"ineligible_reason": reason,
 			})
 			continue
+		if meta.get("eligible"):
+			# Two spellings of one function (an alias, a doubled app prefix) profile it once.
+			target = (meta["file"], meta["lineno"])
+			if target in targets:
+				continue
+			targets.add(target)
 		meta["source"] = entry.get("source", "freeform")
 		resolved.append(meta)
 
 	eligible = [r for r in resolved if r.get("eligible")]
 	if not eligible:
-		raise CaptureError(_("No selected function has eligible source. Check the selected paths."))
+		raise _nothing_eligible(resolved, _no_eligible_pick_message(resolved))
 
-	# Snapshot source for each eligible pick. Stored as a dict keyed by
-	# dotted_path so aggregate_samples can pull lines per pick.
-	source_snapshot: dict[str, list[dict]] = {}
-	picks_meta: list[dict] = []
-	snapshot_bytes = 0
-	for r in eligible:
-		fn = _resolve_attr(r["dotted_path"])
-		lines = _capture_source_lines(fn) if fn else []
-		if not lines:
-			raise CaptureError(_("A selected function has no readable source. Choose another function."))
-		snapshot_bytes += len(json.dumps(lines).encode()) + len(r["dotted_path"].encode()) + 8
-		if snapshot_bytes > MAX_CAPTURE_BYTES:
-			raise CaptureError(_("Selected source exceeds the capture size limit. Select fewer functions."))
-		source_snapshot[r["dotted_path"]] = lines
-		picks_meta.append({
-			"dotted_path": r["dotted_path"],
-			"qualname": r["qualname"],
-			"file": r["file"],
-			"first_lineno": r["lineno"],
-			"source": r["source"],
-		})
+	picks_meta, source_snapshot = _snapshot_picks(eligible, server_chosen=server_chosen)
+	if server_chosen:
+		picks_meta = _drop_invalid_picks(eligible, picks_meta, source_snapshot)
+	if not picks_meta:
+		# A server-chosen run reports each reason through ``skipped``; a user sees them in the message.
+		raise _nothing_eligible(resolved, None if server_chosen else _no_eligible_pick_message(resolved))
 
-	_validate_captured_picks([{**pick, "source_lines": source_snapshot[pick["dotted_path"]]} for pick in picks_meta])
-	picks_json, source_json = json.dumps(picks_meta), json.dumps(source_snapshot)
-	if len(picks_json.encode()) + len(source_json.encode()) > MAX_CAPTURE_BYTES:
-		raise CaptureError(_("Selected source exceeds the capture size limit. Select fewer functions."))
-	return PreparedCapture(tuple(resolved), picks_json, source_json)
+	return _finish_capture(resolved, picks_meta, source_snapshot, server_chosen=server_chosen)
+
+
+def _finish_capture(
+	resolved: list[dict], picks_meta: list[dict], snapshot: dict, *, server_chosen: bool,
+) -> PreparedCapture:
+	"""Validate and size the payload exactly as it will be stored.
+
+	A user's pick that fails refuses the run with the error. A server-chosen run that fails
+	is reported as nothing capturable, so auto-arm shows why instead of stopping unseen."""
+	failure = None
+	try:
+		_validate_captured_picks(
+			[{**pick, "source_lines": snapshot[pick["dotted_path"]]} for pick in picks_meta]
+		)
+	except CaptureInputError as exc:
+		failure = (_("Its captured source could not be validated."),
+			_("The selected source cannot be captured: {0}. Select fewer functions.").format(str(exc)))
+	picks_json, source_json = json.dumps(picks_meta), json.dumps(snapshot)
+	if failure is None and len(picks_json.encode()) + len(source_json.encode()) > MAX_CAPTURE_BYTES:
+		failure = (_("The run's source size limit was reached."),
+			_("Selected source exceeds the capture size limit. Select fewer functions."))
+	if failure is None:
+		return PreparedCapture(tuple(resolved), picks_json, source_json)
+	if not server_chosen:
+		raise CaptureError(failure[1])
+	by_path = {r["dotted_path"]: r for r in resolved}
+	for pick in picks_meta:
+		_skip_pick(by_path[pick["dotted_path"]], failure[0])
+	raise _nothing_eligible(resolved)
 
 
 def start_line_profile_pass(
@@ -508,25 +772,42 @@ def stop_line_profile_pass(run_uuid: str, user: str) -> bool:
 	# Frappe 15 uses pickle's default protocol, 16 explicitly uses protocol 5.
 	expected = {pickle.dumps(run_uuid, protocol=protocol) for protocol in (4, 5)}
 	guard = _InterruptGuard(base=True)
-	cleared = False
+	cleared = settled = False
 	try:
-		with guard:
-			with frappe.cache.pipeline() as pipe:
-				pipe.watch(key)
-				if pipe.get(key) in expected:
-					pipe.multi()
-					pipe.delete(key)
-					pipe.execute()
-					cleared = True
-	except WatchError:
-		pass  # Ownership changed; a later explicit stop may target that run.
+		for attempt in range(STOP_ATTEMPTS):
+			if attempt:
+				time.sleep(random.uniform(0.01, 0.05) * attempt)  # let the renewing request finish
+			try:
+				with guard:
+					with frappe.cache.pipeline() as pipe:
+						pipe.watch(key)
+						if pipe.get(key) in expected:
+							pipe.multi()
+							pipe.delete(key)
+							pipe.execute()
+							cleared = True
+				settled = True
+				break
+			except WatchError:
+				continue  # A profiled request renewed or replaced the key; read it again.
 	finally:
 		frappe.local._lp_active = None
 		frappe.local._lp_active_user = None
 		frappe.local.cache.pop(key, None)
 	if guard.pending():
 		raise guard.interrupt()
+	if not settled:
+		from optimus.safe_call import log_error_line
+
+		log_error_line(f"optimus line profiling stop {run_uuid}: the active key kept changing and was left in place")
 	return cleared
+
+
+def renew_active(user: str) -> None:
+	"""Slide the user's active key while profiled traffic continues; EXPIRE never recreates it."""
+	from optimus.session import expire_key
+
+	expire_key(_redis_keys.lp_active(user), SESSION_TTL_SECONDS)
 
 
 def is_active(user: str, *, fresh: bool = False) -> str | None:
@@ -902,6 +1183,13 @@ def read_all_samples(run_uuid: str) -> list[list[dict]]:
 			raise CaptureInputError("Line profiling sample byte accounting is incomplete")
 	_validate_samples(batches)
 	return batches
+
+
+@_interrupt_boundary
+def has_samples(run_uuid: str) -> bool:
+	"""Whether a run captured any sample batch; a Redis failure raises (unknown)."""
+	_require_frappe()
+	return bool(frappe.cache.llen(_redis_keys.lp_samples(run_uuid)))
 
 
 @_interrupt_boundary

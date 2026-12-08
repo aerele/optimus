@@ -11,6 +11,7 @@
 frappe.ui.form.on("Optimus Session", {
 	refresh(frm) {
 		render_status_indicator(frm);
+		render_failure_reason(frm);
 		render_phase2_progress(frm);
 		render_drain_progress(frm);
 		render_analyze_progress(frm);
@@ -246,8 +247,10 @@ function _ai_progress_banner(frm, state) {
 			Math.max(run.uncertain || 0, run.blocked_uncertain || 0), run.not_reached || 0, usage.tokens_reported || 0]);
 	if (usage.incomplete_attempts) text += " " + __("Provider usage is incomplete; these counts are not an exact bill.");
 	if (run.failed) text += " " + __("Saved suggestions are kept.") + " " + _ai_error_guidance();
-	if (run.render_pending) text += " " + __("Saved answers still need a report update. Use Regenerate Reports after the refresh stops.");
-	if (run.end_reason) text += " " + _ai_end_message(run);
+	if (run.render_pending) text += " " + (_can_act(frm)
+		? __("Saved answers still need a report update. Use Regenerate Reports after the refresh stops.")
+		: __("Saved answers still need a report update. Ask the session owner to regenerate the report."));
+	if (run.end_reason) text += " " + _ai_end_message(run, frm);
 	if (state.busy) text += " " + __("Save is paused while AI updates this session; your edits are kept. Cancel the refresh to resume editing safely.");
 	_ai_status_banner(frm, state, text, state.busy && state.can_act, "blue");
 }
@@ -298,10 +301,12 @@ function _ai_status_banner(frm, state, text, cancel, color) {
 	});
 }
 
-function _ai_end_message(run) {
+function _ai_end_message(run, frm) {
 	if (run.end_reason === "breaker") return __("Repeated provider errors or a provider limit stopped this run. Check the provider configuration.") + " " + _ai_error_guidance();
 	if (run.end_reason === "deadline") return __("The refresh time limit was reached.");
-	if (run.end_reason === "render_failed") return __("Report update could not be confirmed. Reload the session; use Regenerate Reports if needed.");
+	if (run.end_reason === "render_failed") return _can_act(frm)
+		? __("Report update could not be confirmed. Reload the session; use Regenerate Reports if needed.")
+		: __("Report update could not be confirmed. Reload the session, or ask the session owner to regenerate the report.");
 	if (["uncertain", "lease_expired", "worker_interrupted"].includes(run.end_reason)) return __("An interrupted call may have been billed. It will not be repeated automatically.");
 	if (run.end_reason === "history_limit") return __("Refresh history reached its safety limit. Ask an administrator to review the retained attempts.");
 	if (run.end_reason === "not_ready") return __("The session changed and is no longer Ready for AI work.");
@@ -323,7 +328,7 @@ function _ai_end_message(run) {
 // place instead of rewriting its HTML. The element is prepended to
 // .form-layout, outside .form-message-container, so Frappe's own show_message()
 // clearing on each refresh never removes it.
-function _single_banner(frm, idClass, extraClasses, html, update) {
+function _single_banner(frm, idClass, extraClasses, html, update, attrs) {
 	const root = frm.$wrapper;
 	if (!root || !root.length) return null;
 	if (html == null) {
@@ -335,6 +340,8 @@ function _single_banner(frm, idClass, extraClasses, html, update) {
 	if (!$b.length) {
 		const cls = extraClasses ? idClass + " " + extraClasses : idClass;
 		$b = $('<div class="' + cls + '"></div>');
+		// Set before the content is inserted so a live region announces it.
+		if (attrs) $b.attr(attrs);
 		const $host = root.find(".form-layout").first();
 		($host.length ? $host : root).prepend($b);
 	}
@@ -447,18 +454,34 @@ function subscribe_session_progress(frm) {
 	// render_phase2_button → the in-form banner + Stop button appear.
 	frappe.realtime.on("optimus_phase2_armed", (p) => {
 		if (!p || p.docname !== frm.doc.name || !_new_session_event(frm, p)) return;
+		// A run is armed now: an earlier "No line profiling run was started" notice is stale.
+		_phase2_not_armed_banner(frm, null);
 		const fns = (p.functions || []).join(", ");
 		frappe.show_alert(
 			{
 				message: __(
 					"Line profiling armed for {0} hot path(s){1}. Re-run your flow, then click Stop Line Profiling Run to capture the exact lines.",
 					[p.count || 0, fns ? " (" + frappe.utils.escape_html(fns) + ")" : ""]
-				),
+				) + _phase2_skipped_text(p.skipped || [], p.skipped_count),
 				indicator: "orange",
 			},
 			12
 		);
 		reload();
+	});
+	// Auto-arm found nothing it could capture: no run row exists, so show the reasons here.
+	frappe.realtime.on("optimus_phase2_not_armed", (p) => {
+		if (!p || p.docname !== frm.doc.name || !_new_session_event(frm, p)) return;
+		const skips = p.skipped || [];
+		_phase2_not_armed_banner(frm, skips);
+		frappe.show_alert(
+			{
+				message: __("No line profiling run was started: none of the hot functions could be captured.") +
+					_phase2_skipped_text(skips, p.skipped_count),
+				indicator: "orange",
+			},
+			12
+		);
 	});
 }
 
@@ -574,13 +597,110 @@ function _phase2_armed_banner(frm, html) {
 	_single_banner(frm, "optimus-phase2-armed", "form-message orange", html);
 }
 
+// Set by the controller's onload with the same rule as api._session_action_gate.
+function _can_act(frm) {
+	return !!(frm.doc.__onload && frm.doc.__onload.optimus_can_act);
+}
+
+const PHASE2_SKIPPED_IN_ALERT = 3;
+// A long dotted path has no break opportunity of its own; let it wrap instead of widening the page.
+const PHASE2_WRAP = "overflow-wrap:anywhere";
+// The notice colours differ by theme; keep the path readable on both.
+const PHASE2_CODE_STYLE = ' style="color:inherit;background:none;padding:0"';
+
+function _phase2_skipped_item(item) {
+	const name = frappe.utils.escape_html(item.function);
+	return item.reason ? __("{0} ({1})", [name, frappe.utils.escape_html(item.reason)]) : name;
+}
+
+// A short, HTML-escaped alert summary from [{function, reason}]: the first few full paths and a count.
+function _phase2_skipped_text(items, total) {
+	if (!items.length) return "";
+	const count = Math.max(total || items.length, items.length);
+	const shown = items.slice(0, PHASE2_SKIPPED_IN_ALERT).map(_phase2_skipped_item).join(", ");
+	const more = count - Math.min(items.length, PHASE2_SKIPPED_IN_ALERT);
+	const text = more > 0
+		? __("Skipped {0} function(s): {1} and {2} more. The session form lists them all.", [count, shown, more])
+		: __("Skipped {0} function(s): {1}.", [count, shown]);
+	return ' <span style="' + PHASE2_WRAP + '">' + text + "</span>";
+}
+
+// A collapsed <details> holding every skipped function: the full path and, when there is one, the reason.
+function _phase2_skipped_details(summary, items) {
+	const rows = items.map(function (item) {
+		const reason = item.reason ? " " + __("({0})", [frappe.utils.escape_html(item.reason)]) : "";
+		return "<li><code" + PHASE2_CODE_STYLE + ">" + frappe.utils.escape_html(item.function) + "</code>" + reason + "</li>";
+	});
+	return '<details style="' + PHASE2_WRAP + '"><summary>' + summary + "</summary><ul>" + rows.join("") + "</ul></details>";
+}
+
+function _phase2_run_skips(row) {
+	let picks = [];
+	try {
+		picks = JSON.parse(row.picks_json || "[]");
+	} catch (e) { /* a run row without readable picks has nothing to show */ }
+	return (Array.isArray(picks) ? picks : [])
+		.filter((p) => p && p.eligible === false)
+		.map((p) => ({ function: String(p.dotted_path || ""), reason: p.ineligible_reason || "" }));
+}
+
+// The notice for the newest Line Profiling run, only when that run skipped functions, so a
+// later clean run does not leave a stale notice. It stays after the "armed" alert is gone.
+function _phase2_skipped_banner(frm) {
+	const rows = frm.doc.phase_2_runs || [];
+	const row = rows[rows.length - 1];
+	const skips = row ? _phase2_run_skips(row) : [];
+	if (!skips.length) {
+		_single_banner(frm, "optimus-phase2-skipped", "form-message", null);
+		return;
+	}
+	const summary = __("Line profiling run {0} could not include {1} function(s).", [
+		frappe.utils.escape_html(String(row.run_uuid).slice(0, 8)),
+		skips.length,
+	]);
+	_single_banner(frm, "optimus-phase2-skipped", "form-message", _phase2_skipped_details(summary, skips), null, {
+		role: "status",
+	});
+}
+
+// Shown when automatic line profiling started no run at all, so no run row can hold the reasons.
+function _phase2_not_armed_banner(frm, skips) {
+	if (!skips || !skips.length) {
+		_single_banner(frm, "optimus-phase2-notarmed", "form-message", null);
+		return;
+	}
+	const summary = __("No line profiling run was started: none of the {0} hot function(s) could be captured.", [
+		skips.length,
+	]);
+	const $b = _single_banner(
+		frm, "optimus-phase2-notarmed", "form-message", _phase2_skipped_details(summary, skips), null,
+		{ role: "status" }
+	);
+	// Tagged with its session, like the analyze banner: Frappe reuses this wrapper across sessions.
+	if ($b) $b.attr("data-optimus-session", frm.doc.session_uuid || "");
+}
+
+// Drop a notice painted for another session; a plain re-render of the same session keeps it.
+function _drop_foreign_not_armed_banner(frm) {
+	const root = frm.$wrapper;
+	if (!root || !root.length) return;
+	const $b = root.find(".optimus-phase2-notarmed");
+	if ($b.length && $b.attr("data-optimus-session") !== (frm.doc.session_uuid || "")) {
+		_phase2_not_armed_banner(frm, null);
+	}
+}
+
 function render_phase2_button(frm) {
 	if (frm.is_new() || frm.doc.status !== "Ready") {
 		// Not a Ready session (or unsaved): drop any armed banner left in the
 		// reused form wrapper by a session that was mid-Recording.
 		_phase2_armed_banner(frm, null);
+		_single_banner(frm, "optimus-phase2-skipped", "form-message", null);
+		_phase2_not_armed_banner(frm, null);
 		return;
 	}
+	_drop_foreign_not_armed_banner(frm);
+	_phase2_skipped_banner(frm);
 
 	// If there's an in-flight Recording row, surface Stop as the primary
 	// affordance that's what the user is looking for after they've
@@ -589,8 +709,15 @@ function render_phase2_button(frm) {
 		return r.status === "Recording";
 	});
 
-	if (recording) {
-		var stop_btn = frm.add_custom_button(
+	// Session actions follow the server gate; Force Stop Stuck Run only clears the caller's own captures.
+	const can_act = _can_act(frm);
+	// A live run makes an earlier "no run was started" notice stale. Without one the notice stays:
+	// the reload after the Ready event must not wipe it the moment it appears.
+	if (recording) _phase2_not_armed_banner(frm, null);
+	if (recording && !can_act) {
+		_phase2_armed_banner(frm, __("Line profiling is recording on this session. The session owner can stop it."));
+	} else if (recording) {
+		frm.add_custom_button(
 			__("Stop Line Profiling Run"),
 			function () {
 				frappe.call({
@@ -611,10 +738,6 @@ function render_phase2_button(frm) {
 			},
 			__("Line Profiling")
 		);
-		// Visually emphasize the stop action while a run is live.
-		try {
-			stop_btn.removeClass("btn-default").addClass("btn-warning");
-		} catch (e) { /* noop */ }
 
 		// v0.7.x: a Recording pass does nothing until the flow re-executes and
 		// the pass is stopped. Auto-arm (and the picker) leave users staring at
@@ -633,7 +756,8 @@ function render_phase2_button(frm) {
 		const saving = rows.some(row => row.status === "Analyzing" && row.analyze_render_pending);
 		const pending = rows.some(row => row.status === "Ready" && row.analyze_render_pending);
 		_phase2_armed_banner(frm, saving ? __("Line profiling results are saved. Saving the report...")
-			: pending ? __("Line profiling results are saved. Use Regenerate Reports to update the report.") : null);
+			: pending ? (can_act ? __("Line profiling results are saved. Use Regenerate Reports to update the report.")
+				: __("Line profiling results are saved. Ask the session owner to regenerate the report.")) : null);
 	}
 
 	// Retrying attaches to live work or queues a bounded new generation.
@@ -645,7 +769,7 @@ function render_phase2_button(frm) {
 		frappe.msgprint(__("Save or discard your changes before queueing line profiling analysis."));
 		return false;
 	};
-	if (stuck_runs.length >= 2) {
+	if (can_act && stuck_runs.length >= 2) {
 		const batch = stuck_runs.slice(0, 5);
 		frm.add_custom_button(__("Retry next {0} line profiling runs", [batch.length]), () => {
 			if (!clean_form()) return;
@@ -665,7 +789,7 @@ function render_phase2_button(frm) {
 			});
 		}, __("Line Profiling"));
 	}
-	stuck_runs.forEach(row => {
+	(can_act ? stuck_runs : []).forEach(row => {
 		frm.add_custom_button(__("Retry Line Profiling Analyze ({0})", [row.run_uuid.slice(0, 8)]), () => {
 			if (!clean_form()) return;
 			frappe.call({
@@ -684,9 +808,11 @@ function render_phase2_button(frm) {
 		}, __("Line Profiling"));
 	});
 
-	frm.add_custom_button(__("Run Line-Profile Pass"), function () {
-		open_phase2_picker(frm);
-	}, __("Line Profiling"));
+	if (can_act) {
+		frm.add_custom_button(__("Run Line-Profile Pass"), function () {
+			open_phase2_picker(frm);
+		}, __("Line Profiling"));
+	}
 
 	// Recovery hatch: force-clear a stuck phase-2 active flag if a
 	// previous run never reached Stop (worker crash, tab close, etc.).
@@ -769,7 +895,7 @@ function show_phase2_dialog(frm, data) {
 		}
 		function meta(c) {
 			return (
-				" <span style='color:#6b7280;font-size:0.85em;'>(" +
+				" <span class='optimus-picker-meta'>(" +
 				optimus_fmt_ms(c.cumulative_ms || 0, 1) + " &middot; " +
 				(c.hit_count || 0) + "&times; hits &middot; " +
 				esc(c.app) +
@@ -823,34 +949,7 @@ function show_phase2_dialog(frm, data) {
 				"</details>"
 			);
 		}
-		// Scoped styling: hide the native <details> disclosure marker and
-		// draw our own fixed-width chevron, so leaf rows and parent rows
-		// align column-for-column at every depth. Indentation comes only
-		// from .fp-children nesting (one dashed guide per level). Idempotent
-		// if injected more than once (primary + framework trees).
-		var style = (
-			"<style>" +
-			".fp-tree summary{list-style:none;}" +
-			".fp-tree summary::-webkit-details-marker{display:none;}" +
-			".fp-tree summary::marker{content:'';}" +
-			".fp-tree .fp-row{margin:0;}" +
-			".fp-tree .fp-summary{cursor:pointer;padding:2px 0;" +
-			"display:flex;align-items:center;}" +
-			".fp-tree .fp-leaf{padding:2px 0;}" +
-			".fp-tree .fp-rowline{cursor:pointer;display:flex;" +
-			"align-items:center;flex:1;margin:0;}" +
-			".fp-tree .fp-toggle{display:inline-block;width:16px;" +
-			"min-width:16px;text-align:center;color:#9ca3af;" +
-			"font-size:0.8em;user-select:none;}" +
-			".fp-tree details>summary>.fp-toggle::before{content:'\\25B8';}" +
-			".fp-tree details[open]>summary>.fp-toggle::before{content:'\\25BE';}" +
-			".fp-tree .fp-spacer{visibility:hidden;}" +
-			".fp-tree .fp-children{padding-left:16px;" +
-			"border-left:1px dashed #d1d5db;margin-left:7px;}" +
-			"</style>"
-		);
 		return (
-			style +
 			"<div class='fp-tree' style='max-height:340px;" +
 			"overflow-y:auto;border:1px solid var(--border-color, #e5e7eb);" +
 			"border-radius:4px;padding:8px 12px;'>" +
@@ -871,10 +970,12 @@ function show_phase2_dialog(frm, data) {
 			fieldname: "intro_html",
 			fieldtype: "HTML",
 			options:
-				"<p style='margin-bottom:8px;'>Tick functions from the profile's " +
-				"top hot frames, or paste a dotted path below. " +
-				"Line profiling will instrument <strong>only</strong> these " +
-				"functions during your next reproduction of the flow.</p>",
+				"<p style='margin-bottom:8px;'>" +
+				frappe.utils.escape_html(__(
+					"Tick functions from the profile's top hot frames, or paste a dotted path below. Line profiling will instrument {0} functions during your next reproduction of the flow.",
+					["\u0000"]
+				)).replace("\u0000", "<strong>" + frappe.utils.escape_html(__("only these")) + "</strong>") +
+				"</p>",
 		},
 	];
 
@@ -885,22 +986,19 @@ function show_phase2_dialog(frm, data) {
 	// it fall back to a generic message.
 	if (primary.length === 0 && framework.length === 0) {
 		var diag = data.diagnostic || {};
-		var hint = diag.hint || (
-			"No curated picks were found. Use the freeform textbox below " +
-			"to type the dotted path of the function you want to profile."
+		var hint = diag.hint || __(
+			"No curated picks were found. Use the freeform textbox below to type the dotted path of the function you want to profile."
 		);
 		fields.push({
 			fieldname: "empty_state_html",
 			fieldtype: "HTML",
 			options: (
-				"<div style='padding:10px 14px;background:#fef3c7;" +
-				"border:1px solid #fbbf24;border-radius:6px;" +
-				"margin-bottom:12px;'>" +
-				"<strong>No curated functions available</strong><br>" +
-				"<span style='font-size:0.85em;color:#92400e'>" +
-				hint +
+				"<div class='optimus-picker-empty'>" +
+				"<strong>" + frappe.utils.escape_html(__("No curated functions available")) + "</strong><br>" +
+				"<span class='optimus-picker-empty-hint'>" +
+				frappe.utils.escape_html(hint) +
 				"</span><br><br>" +
-				"<code style='font-size:0.78em;color:#6b7280'>" +
+				"<code class='optimus-picker-empty-diag'>" +
 				"actions=" + (diag.action_count || 0) +
 				" &middot; with_tree=" + (diag.actions_with_call_tree_json || 0) +
 				" &middot; parsed=" + (diag.trees_parsed_ok || 0) +
@@ -933,10 +1031,8 @@ function show_phase2_dialog(frm, data) {
 			label: no_user_app
 				? __("Hot frames (frappe / erpnext / framework code)")
 				: __(
-					"+ " +
-					framework.length +
-					" framework frames (frappe / erpnext) actionable for " +
-					"customizations or framework-level fixes"
+					"+ {0} framework frames (frappe / erpnext) actionable for customizations or framework-level fixes",
+					[framework.length]
 				),
 			collapsible: !no_user_app,
 			collapsible_depends_on: no_user_app ? "" : "0",
@@ -1043,13 +1139,17 @@ function start_phase2(frm, picks, auto_expand) {
 				// Show the first expansion inline so the dev sees what was
 				// added; remaining expansions appear in the form's run row.
 				var first = expansions[0];
-				msg += __(
-					" Auto-expanded " + first.original.split(".").pop() +
-					" → " + first.chain.length + " functions" +
-					(expansions.length > 1 ? " (+ " + (expansions.length - 1) + " more)" : "")
-				);
+				// show_alert renders HTML, and translation arguments are not escaped.
+				var expanded = [frappe.utils.escape_html(first.original.split(".").pop()), first.chain.length];
+				msg += " " + (expansions.length > 1
+					? __("Auto-expanded {0} → {1} functions (+ {2} more)", expanded.concat(expansions.length - 1))
+					: __("Auto-expanded {0} → {1} functions", expanded));
 			}
-			frappe.show_alert({ message: msg, indicator: "blue" });
+			const skips = resolved.filter(function (p) { return !p.eligible; }).map(function (p) {
+				return { function: String(p.dotted_path || ""), reason: p.ineligible_reason || "" };
+			});
+			_phase2_not_armed_banner(frm, null);
+			frappe.show_alert({ message: msg + _phase2_skipped_text(skips, skips.length), indicator: "blue" });
 			frm.dashboard.add_indicator(
 				__("Line profiling recording run {0}...", [run_uuid.slice(0, 8)]),
 				"blue"
@@ -1078,7 +1178,8 @@ function subscribe_phase2_events(frm) {
 				if (event === "phase_2_run_ready") {
 					frappe.show_alert({
 						message: payload.render_pending
-							? __("Line profiling results saved. Use Regenerate Reports to update the report.")
+							? (_can_act(frm) ? __("Line profiling results saved. Use Regenerate Reports to update the report.")
+								: __("Line profiling results saved. Ask the session owner to regenerate the report."))
 							: __("Line profiling report ready"),
 						indicator: payload.render_pending ? "orange" : "green",
 					});
@@ -1097,6 +1198,7 @@ function subscribe_phase2_events(frm) {
 function render_retry_button(frm) {
 	if (frm.is_new()) return;
 	if (frm.doc.status !== "Failed") return;
+	if (!_can_act(frm)) return;
 
 	frm.add_custom_button(__("Retry Analyze"), () => {
 		frappe.confirm(
@@ -1136,6 +1238,7 @@ function render_regenerate_report_button(frm) {
 	if (frm.is_new()) return;
 	// Only makes sense once the session has content to render.
 	if (!["Ready", "Failed"].includes(frm.doc.status)) return;
+	if (!_can_act(frm)) return;
 
 	frm.add_custom_button(__("Regenerate Reports"), () => {
 		let message = __(
@@ -1195,17 +1298,67 @@ function render_regenerate_report_button(frm) {
 // run finishes (the phase_2_run_ready realtime event reloads the form).
 function render_phase2_progress(frm) {
 	if (frm.is_new()) return;
-	const in_flight = (frm.doc.phase_2_runs || []).filter(
-		(r) => r.status === "Recording" || r.status === "Analyzing"
-	);
+	// Recording runs have their own armed banner.
+	const in_flight = (frm.doc.phase_2_runs || []).filter((r) => r.status === "Analyzing");
 	if (!in_flight.length) return;
 	frm.dashboard.add_indicator(
-		__("Line profiling analyzing… ({0} run{1} in progress)", [
-			in_flight.length,
-			in_flight.length === 1 ? "" : "s",
-		]),
+		in_flight.length === 1
+			? __("Line profiling analyzing… (1 run in progress)")
+			: __("Line profiling analyzing… ({0} runs in progress)", [in_flight.length]),
 		"orange"
 	);
+}
+
+// Why a Failed session failed, as plain text. set_intro shows a string with no element
+// as text, so the reason is wrapped in one: the escaped entities then render as characters
+// and line breaks survive. A refresh clears the intro, so each refresh sets it once.
+// The server stores English sentences; each fixed one is matched here and shown translated,
+// and the Retry hint goes only to users who can act. Letters, digits and "_" of any script
+// are allowed in the error type, as Python allows them in a class name.
+const _ANALYZE_FAILED = /^Analysis failed \(([\p{L}\p{N}_]{1,80})\)\. Details are in the Error Log under 'optimus ai analyze'\.$/u;
+const _ANALYZE_CAP = /^Scheduler is disabled and this session has (\d+) recordings, exceeding the inline analyze cap of (\d+)\. Re-enable the scheduler \(bench enable-scheduler\) and click Retry Analyze on this session's form view\.$/;
+const _JANITOR_TIMEOUT = "Analyze job timed out, crashed, or its analyze heartbeat lapsed (the optimus log names a failed or yielded heartbeat). The session owner, or anyone who can edit it, can use Retry Analyze; saved reports and retained input are kept.";
+const _SNAPSHOT_UNSAVED = "Recording snapshot could not be saved. Redis input was retained for Retry Analyze (up to 7 days); do not clear Recorder data.";
+
+function _retry_hint(can_act) {
+	return can_act
+		? __("Use Retry Analyze to run it again while its captured input is available.")
+		: __("Ask the session owner to run Retry Analyze.");
+}
+
+function _failure_reason_text(warnings, can_act) {
+	const failed = _ANALYZE_FAILED.exec(warnings);
+	if (failed) {
+		// The Error Log is readable by System Manager only.
+		const where = frappe.user && frappe.user.has_role && frappe.user.has_role("System Manager")
+			? __("Analysis failed ({0}). Details are in the Error Log under 'optimus ai analyze'.", [failed[1]])
+			: __("Analysis failed ({0}). Ask a system administrator to check the Error Log.", [failed[1]]);
+		return where + " " + _retry_hint(can_act);
+	}
+	const cap = _ANALYZE_CAP.exec(warnings);
+	if (cap) {
+		return __("Scheduler is disabled and this session has {0} recordings, exceeding the inline analyze cap of {1}. Re-enable the scheduler (bench enable-scheduler).", [cap[1], cap[2]]) +
+			" " + _retry_hint(can_act);
+	}
+	if (warnings === _JANITOR_TIMEOUT) {
+		return __("Analyze job timed out, crashed, or its analyze heartbeat lapsed (the optimus log names a failed or yielded heartbeat). Saved reports and retained input are kept.") +
+			" " + _retry_hint(can_act);
+	}
+	if (warnings === _SNAPSHOT_UNSAVED) {
+		return __("Recording snapshot could not be saved. Redis input was retained for up to 7 days; do not clear Recorder data.") +
+			" " + _retry_hint(can_act);
+	}
+	return warnings;
+}
+
+function _failure_intro_html(text) {
+	return '<div class="optimus-failure-reason">' + frappe.utils.escape_html(text).replace(/\n/g, "<br>") + "</div>";
+}
+
+// Relies on Frappe clearing the intro on refresh: call it from refresh only, never from a realtime handler.
+function render_failure_reason(frm) {
+	if (frm.is_new() || frm.doc.status !== "Failed" || !frm.doc.analyzer_warnings) return;
+	frm.set_intro(_failure_intro_html(_failure_reason_text(frm.doc.analyzer_warnings, _can_act(frm))), "red");
 }
 
 function render_status_indicator(frm) {
@@ -1219,6 +1372,17 @@ function render_status_indicator(frm) {
 		Ready: "blue",
 		Failed: "red",
 	};
+	// A Ready session whose line profiling run is still going shows that, so the
+	// header agrees with the run row and the floating pill.
+	const live_run = status === "Ready"
+		&& (frm.doc.phase_2_runs || []).find((run) => run.status === "Recording" || run.status === "Analyzing");
+	if (live_run) {
+		frm.page.set_indicator(
+			live_run.status === "Recording" ? __("Line profile recording") : __("Line profile analyzing"),
+			"gray"
+		);
+		return;
+	}
 	frm.page.set_indicator(status, colors[status] || "gray");
 }
 
@@ -1233,7 +1397,7 @@ function _fmt_drain_window(secs) {
 function _drain_suffix(d) {
 	const secs = d.remaining_seconds != null ? d.remaining_seconds : d.window_seconds;
 	const win = _fmt_drain_window(secs);
-	return win ? __(" · up to {0}", [win]) : "";
+	return win ? " · " + __("up to {0}", [win]) : "";
 }
 
 // Background-jobs drain banner (orange variant). Takes plain text (escaped here); null removes it.
@@ -1359,9 +1523,9 @@ function render_download_buttons(frm) {
 						// HTML inline. Works because the report HTML is
 						// self-contained (no external asset references); see
 						// product-thesis "safe report" guarantee.
-						const showError = (msg) =>
+						const showError = (message) =>
 							frappe.show_alert({
-								message: __(msg),
+								message: message,
 								indicator: "red",
 							});
 						fetch(frm.doc.raw_report_file, {
@@ -1381,7 +1545,7 @@ function render_download_buttons(frm) {
 								const win = window.open(url, "_blank");
 								if (!win) {
 									showError(
-										"Pop-up blocked; allow pop-ups for this site to open the report inline.",
+										__("Pop-up blocked; allow pop-ups for this site to open the report inline."),
 									);
 									URL.revokeObjectURL(url);
 									return;
@@ -1397,7 +1561,7 @@ function render_download_buttons(frm) {
 							})
 							.catch(() => {
 								showError(
-									"Could not load the report; try Download Report instead.",
+									__("Could not load the report; try Download Report instead."),
 								);
 							});
 					},

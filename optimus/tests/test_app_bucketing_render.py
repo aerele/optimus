@@ -148,8 +148,9 @@ def test_singular_finding_header_uses_singular():
 
 
 def test_finding_without_callsite_goes_to_other_bucket():
-	"""A finding whose technical_detail has no callsite (e.g. infra-
-	pressure observations) must still render via the "Other" bucket."""
+	"""An OBSERVATIONAL finding whose technical_detail has no callsite (e.g.
+	infra-pressure observations) renders in the Observations section: it is
+	inherently anchorless, so it is kept rather than dropped as noise."""
 	from optimus import renderer
 
 	# Build a finding with NO callsite in the detail.
@@ -169,11 +170,104 @@ def test_finding_without_callsite_goes_to_other_bucket():
 	)
 	html = renderer.render(doc, recordings=[])
 
-	# v0.7.x: the 'Other (no callsite)' bucket is suppressed from
-	# rendering for both actionable AND observational findings.
-	# A Resource Contention with no callsite no longer appears in
-	# the Observations section (pre-v0.7 it did).
-	assert "CPU saturated" not in html
+	# An observational finding with no callsite is inherently anchorless and
+	# belongs in the Observations section, so it renders. (Actionable
+	# no-callsite findings are still dropped, see
+	# test_findings_with_no_callsite_are_suppressed_in_render.)
+	assert "CPU saturated" in html
+
+
+def test_observational_no_callsite_counted_in_issues_found():
+	"""Regression (session 17 vs report 14): an anchorless observational finding
+	is counted in the 'Issues found' total and the severity breakdown, not
+	silently dropped, so the report total matches the session's finding count."""
+	from optimus import renderer
+
+	obs = types.SimpleNamespace()
+	obs.finding_type = "Memory Pressure"
+	obs.severity = "High"
+	obs.title = "WorkerSwapObservation"
+	obs.customer_description = "desc"
+	obs.affected_count = 1
+	obs.action_ref = ""
+	obs.estimated_impact_ms = 0
+	obs.technical_detail_json = json.dumps({"swap_active": True})
+
+	from unittest.mock import patch
+
+	doc = _fake_session_doc_with_findings(
+		_finding_row(title="AnchoredActionable", finding_type="N+1 Query",
+		             severity="High", callsite_filename="apps/myapp/x.py"),
+		obs,
+	)
+	with patch("optimus.settings.get_ignored_apps", return_value=()):
+		html = renderer.render(doc, recordings=[])
+
+	assert "AnchoredActionable" in html          # actionable anchored finding
+	assert "WorkerSwapObservation" in html       # observational anchorless finding surfaces
+	# Both count toward the "Issues found" stat card: 2 high, not 1.
+	assert "2 high-severity findings" in html
+
+
+def test_observations_mixed_callsite_buckets_render():
+	"""m1: when observations contain both an anchored and an anchorless finding,
+	observational_findings_by_app has more than one bucket; both must render."""
+	from optimus import renderer
+
+	anchorless_obs = types.SimpleNamespace()
+	anchorless_obs.finding_type = "Memory Pressure"
+	anchorless_obs.severity = "Low"
+	anchorless_obs.title = "AnchorlessObservation"
+	anchorless_obs.customer_description = "desc"
+	anchorless_obs.affected_count = 1
+	anchorless_obs.action_ref = ""
+	anchorless_obs.estimated_impact_ms = 0
+	anchorless_obs.technical_detail_json = json.dumps({})
+
+	doc = _fake_session_doc_with_findings(
+		_finding_row(title="AnchoredObservation", finding_type="Repeated Hot Frame",
+		             severity="Medium", callsite_filename="apps/myapp/hot.py"),
+		anchorless_obs,
+	)
+	html = renderer.render(doc, recordings=[])
+
+	assert "AnchoredObservation" in html
+	assert "AnchorlessObservation" in html
+	# Two buckets (length>1) render per-app headers, so the anchorless
+	# observation surfaces under the "Other (no callsite)" bucket header.
+	assert "Other (no callsite)" in html
+
+
+def test_actionable_no_callsite_does_not_inflate_issues_found():
+	"""Complement: an ACTIONABLE finding with no callsite is dropped as noise,
+	so it must NOT inflate the 'Issues found' count or severity breakdown."""
+	from unittest.mock import patch
+
+	from optimus import renderer
+
+	act_no_cs = types.SimpleNamespace()
+	act_no_cs.finding_type = "N+1 Query"  # actionable type
+	act_no_cs.severity = "High"
+	act_no_cs.title = "ActionableNoCallsite"
+	act_no_cs.customer_description = "desc"
+	act_no_cs.affected_count = 1
+	act_no_cs.action_ref = ""
+	act_no_cs.estimated_impact_ms = 10
+	act_no_cs.technical_detail_json = json.dumps({})
+
+	doc = _fake_session_doc_with_findings(
+		_finding_row(title="AnchoredActionable", finding_type="N+1 Query",
+		             severity="High", callsite_filename="apps/myapp/x.py"),
+		act_no_cs,
+	)
+	with patch("optimus.settings.get_ignored_apps", return_value=()):
+		html = renderer.render(doc, recordings=[])
+
+	assert "AnchoredActionable" in html            # the anchored one renders
+	assert "ActionableNoCallsite" not in html      # the no-callsite actionable one is dropped
+	# Only the anchored finding counts: 1 high, not 2.
+	assert "1 high-severity finding" in html
+	assert "2 high-severity" not in html
 
 
 def test_observations_also_bucketed_by_app():

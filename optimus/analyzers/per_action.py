@@ -7,7 +7,7 @@ Produces one Optimus Action row per recording, with a label derived best-effort
 from the recording's path/cmd/form_dict (the unit the customer sorts/filters by).
 
 Label detection strategy:
-    1. RQ Jobs: "Job: <last component of method name>"
+    1. Background jobs: "RQ Job: <last component of method name>"
     2. frappe.client.{save,insert,submit,cancel,delete}: "<Verb> <DocType>"
     3. frappe.client.get_list: "List <DocType>"
     4. Other cmd: use the cmd verbatim
@@ -17,6 +17,10 @@ Label detection strategy:
 import json
 
 from optimus.analyzers.base import AnalyzerResult, is_error_log_hook_query
+
+# action_label and path are Data fields (VARCHAR(140)); a longer value fails the whole save.
+_DATA_MAX_CHARS = 140
+_ELLIPSIS = "..."
 
 
 def analyze(recordings: list[dict], context) -> AnalyzerResult:
@@ -33,16 +37,52 @@ def _build_action(recording: dict) -> dict:
 	]
 	durations = [c.get("duration", 0) for c in calls]
 	return {
-		"action_label": _label(recording),
-		"event_type": recording.get("event_type") or "HTTP Request",
+		"action_label": _fit(_label(recording)),
+		"event_type": _event_type_option(recording),
 		"http_method": recording.get("method") or "",
-		"path": (recording.get("path") or "")[:500],
+		"path": _fit(recording.get("path") or ""),
 		"recording_uuid": recording.get("uuid") or "",
 		"duration_ms": round(recording.get("duration", 0), 2),
 		"queries_count": len(calls),
 		"query_time_ms": round(sum(durations), 2),
 		"slowest_query_ms": round(max(durations, default=0), 2),
 	}
+
+
+def _fit(value: str) -> str:
+	if len(value) <= _DATA_MAX_CHARS:
+		return value
+	return value[: _DATA_MAX_CHARS - len(_ELLIPSIS)] + _ELLIPSIS
+
+
+_JOB_EVENT_TYPES = frozenset({"Background Job", "RQ Job"})
+
+
+def is_background_job(event_type) -> bool:
+	"""Frappe's recorder writes "Background Job"; older Optimus code and fixtures say "RQ Job"."""
+	return isinstance(event_type, str) and event_type in _JOB_EVENT_TYPES
+
+
+def _event_type_option(recording: dict) -> str:
+	"""The Optimus Action ``event_type`` Select option for a recording of any type.
+
+	Frappe's forced recorder can also write "Function Call"; an unknown type is read from
+	the recording's shape: a request has a method, cmd or a path starting with "/".
+	"""
+	event_type = recording.get("event_type")
+	if is_background_job(event_type):
+		return "Background Job"
+	if event_type == "HTTP Request":
+		return event_type
+	path = recording.get("path")
+	if recording.get("method") or recording.get("cmd") or (isinstance(path, str) and path.startswith("/")):
+		return "HTTP Request"
+	# Best guess: nothing says it is a request, so a path-less recording is read as a job.
+	return "Background Job"
+
+
+def _is_job(recording: dict) -> bool:
+	return _event_type_option(recording) == "Background Job"
 
 
 def _label(recording: dict) -> str:
@@ -54,11 +94,12 @@ def _label(recording: dict) -> str:
 	empty. Suffixes a disambiguating ``:<action>`` for multiplexed cmds (e.g.
 	``frappe.desk.form.save.savedocs:Submit``) so Save and Submit rows differ.
 	"""
-	if recording.get("event_type") == "RQ Job":
-		path = recording.get("path") or "RQ Job"
+	if _is_job(recording):
+		path = recording.get("path")
+		if not path or not isinstance(path, str):
+			return "RQ Job"
 		# Trim long module paths to the last component for readability
-		short = path.split(".")[-1] if "." in path else path
-		return f"RQ Job: {short}"
+		return f"RQ Job: {path.split('.')[-1] or path}"
 
 	cmd = recording.get("cmd") or ""
 	if not cmd:
@@ -112,6 +153,12 @@ import re as _re  # noqa: E402
 _SAFE_SUFFIX_RE = _re.compile(r"^[A-Za-z][A-Za-z0-9._\- ]{0,59}$")
 
 
+def _text(value) -> str:
+	"""A stripped string, or "" for anything else (form data is client-controlled: a JSON
+	body can send a number or a list where a name is expected)."""
+	return value.strip() if isinstance(value, str) else ""
+
+
 def _multiplex_suffix(cmd: str, form_dict: dict) -> str:
 	"""Return the disambiguating suffix for a multiplexed cmd, or "".
 
@@ -125,7 +172,7 @@ def _multiplex_suffix(cmd: str, form_dict: dict) -> str:
 	# savedocs: action is one of Save/Submit/Cancel/Update. Strict
 	# allowlist because these are the only valid values.
 	if cmd == "frappe.desk.form.save.savedocs":
-		action = (form_dict.get("action") or "").strip()
+		action = _text(form_dict.get("action"))
 		return action if action in _SAVEDOCS_ACTIONS else ""
 
 	# run_doc_method: method is the actual dotted method name, e.g.
@@ -135,7 +182,7 @@ def _multiplex_suffix(cmd: str, form_dict: dict) -> str:
 	# include literal user data (most doc-method names are plain
 	# Python identifiers, but defensively validate).
 	if cmd in _RUN_DOC_METHOD_CMDS:
-		method = (form_dict.get("method") or "").strip()
+		method = _text(form_dict.get("method"))
 		if method and _SAFE_SUFFIX_RE.match(method):
 			return method
 		return ""
@@ -146,7 +193,7 @@ def _multiplex_suffix(cmd: str, form_dict: dict) -> str:
 	# emoji or non-ASCII characters those round-trip OK through
 	# Frappe but look weird in a technical label.
 	if cmd == _APPLY_WORKFLOW_CMD:
-		action = (form_dict.get("action") or "").strip()
+		action = _text(form_dict.get("action"))
 		if action and _SAFE_SUFFIX_RE.match(action):
 			return action
 		return ""
@@ -161,9 +208,7 @@ def humanized_label(recording: dict) -> str:
 	than the technical cmd string. Falls back to ``_label`` when no humanization
 	rule matches, so the caller always gets a non-empty string.
 	"""
-	if recording.get("event_type") == "RQ Job":
-		# RQ Jobs use the same label in both views the
-		# "Job: <method>" form is already readable.
+	if _is_job(recording):
 		return _label(recording)
 
 	cmd = recording.get("cmd") or ""
@@ -177,7 +222,7 @@ def humanized_label(recording: dict) -> str:
 	if cmd == "frappe.desk.form.save.savedocs":
 		action = ""
 		if isinstance(form_dict, dict):
-			action = form_dict.get("action") or ""
+			action = _text(form_dict.get("action"))
 		doctype, is_new = _extract_doc_info(form_dict)
 		if doctype:
 			if action == "Submit":
@@ -219,9 +264,9 @@ def humanized_label(recording: dict) -> str:
 		doctype = ""
 		name = ""
 		if isinstance(form_dict, dict):
-			method = (form_dict.get("method") or "").strip()
-			doctype = (form_dict.get("dt") or "").strip()
-			name = (form_dict.get("dn") or "").strip()
+			method = _text(form_dict.get("method"))
+			doctype = _text(form_dict.get("dt"))
+			name = _text(form_dict.get("dn"))
 		if method and _SAFE_SUFFIX_RE.match(method):
 			# Turn "make_payment_entry" into "Make Payment Entry".
 			human_method = method.replace("_", " ").title()
@@ -234,7 +279,7 @@ def humanized_label(recording: dict) -> str:
 	if cmd == _APPLY_WORKFLOW_CMD:
 		action = ""
 		if isinstance(form_dict, dict):
-			action = (form_dict.get("action") or "").strip()
+			action = _text(form_dict.get("action"))
 		doctype, _is_new = _extract_doc_info(form_dict)
 		if action and _SAFE_SUFFIX_RE.match(action):
 			if doctype:

@@ -21,9 +21,7 @@ import time
 
 import frappe
 
-# Match frappe.recorder.RECORDER_AUTO_DISABLE so a forgotten session
-# auto-stops at the same point as the underlying recorder would.
-SESSION_TTL_SECONDS = 10 * 60
+from optimus.timing import JOB_KEYS_TTL_SECONDS, SESSION_TTL_SECONDS
 
 # Hard cap on the number of recordings registered against a single session.
 # Prevents pathological flows from filling Redis. Configurable per site
@@ -167,6 +165,14 @@ def get_active_session_for(user: str) -> str | None:
 	return value
 
 
+def active_pointer_gone(user: str) -> bool:
+	"""True only when Redis answers and holds no pointer; an unreachable Redis is not "gone"."""
+	try:
+		return frappe.cache.get(frappe.cache.make_key(_active_key(user))) is None  # nosemgrep: frappe-cache-breaks-multitenancy -- the key is built with make_key
+	except Exception:
+		return False
+
+
 def set_active_session(user: str, session_uuid: str) -> None:
 	"""Mark the user as currently recording into the given session.
 
@@ -206,6 +212,37 @@ def clear_active_session(user: str) -> None:
 	Idempotent safe to call when no session is active.
 	"""
 	frappe.cache.delete_value(_active_key(user))
+
+
+CLEAR_ACTIVE_ATTEMPTS = 5
+
+
+def clear_active_session_if(user: str, session_uuid: str) -> bool | None:
+	"""Clear the user's pointer only while it still points at ``session_uuid``.
+
+	True when cleared, False when it points elsewhere, None when every attempt lost a race.
+	"""
+	from redis.exceptions import WatchError
+
+	key = frappe.cache.make_key(_active_key(user))
+	# set_active_session writes protocol 4; Frappe 16's own set_value writes protocol 5.
+	expected = {pickle.dumps(session_uuid, protocol=protocol) for protocol in (4, 5)}
+	try:
+		for _ in range(CLEAR_ACTIVE_ATTEMPTS):
+			try:
+				with frappe.cache.pipeline() as pipe:
+					pipe.watch(key)
+					if pipe.get(key) not in expected:
+						return False
+					pipe.multi()
+					pipe.delete(key)
+					pipe.execute()
+					return True
+			except WatchError:
+				continue  # A request renewed or replaced the pointer; read it again.
+	finally:
+		frappe.local.cache.pop(key, None)
+	return None
 
 
 # ----- session metadata ----------------------------------------------------
@@ -317,9 +354,6 @@ def recording_count(session_uuid: str) -> int:
 # to finish before gathering recordings and before_job keeps recording them
 # even after Stop (see `draining_until` below) so they aren't lost.
 
-
-# A job finishing after cleanup would re-create these keys without an expiry.
-JOB_KEYS_TTL_SECONDS = 24 * 60 * 60
 
 
 def _bound_ttl(key: str) -> None:

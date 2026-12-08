@@ -138,32 +138,20 @@ class TestLayout:
 	(``POST /api/method/erpnext.accounts.utils.recompute`` ≈ 49 chars) ellipsize
 	even though the bar track has unused empty space."""
 
-	def test_waterfall_label_column_fits_typical_action_label(self):
-		"""The first track of ``.waterfall-row``'s ``grid-template-columns``
-		must be ≥ 320px so typical 47-49 char action labels render fully.
-		At 11.5px monospace each char is ~6.5px, so 320px ≈ 49 chars
-		just covers the longest observed labels."""
+	def test_waterfall_name_column_takes_the_leftover_width(self):
+		"""The name column is the flexible one (``minmax(0, 1fr)``) and the bar
+		track is a fixed width, so long action labels get all the spare room
+		and the bar never squeezes them into an ellipsis."""
 		import os
 		import re
 
 		here = os.path.dirname(__file__)
-		tpath = os.path.join(here, "..", "templates", "report.html")
-		with open(tpath) as f:
+		with open(os.path.join(here, "..", "templates", "report.html")) as f:
 			tpl = f.read()
-		# Match the .waterfall-row rule's grid-template-columns declaration.
 		m = re.search(
-			r"\.waterfall-row\s*\{[^}]*grid-template-columns:\s*(\d+)px\s+1fr\s+(\d+)px",
+			r"\.waterfall-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+(\d+)px\s+(\d+)px\s+(\d+)px",
 			tpl,
 			re.DOTALL,
 		)
-		assert m, (
-			".waterfall-row must define grid-template-columns as "
-			"`<label_px> 1fr <duration_px>`: could not locate the rule"
-		)
-		label_px = int(m.group(1))
-		assert label_px >= 320, (
-			f".waterfall-row label column is {label_px}px; must be ≥ 320px "
-			"so typical 47-49 char action labels (e.g. "
-			"`POST /api/method/erpnext.accounts.utils.recompute`) don't "
-			"truncate with ellipsis. The bar track absorbs the diff via 1fr."
-		)
+		assert m, ".waterfall-row must be `minmax(0, 1fr) <bar>px <label>px <duration>px`"
+		assert int(m.group(1)) <= 240, "a wide fixed bar track would squeeze the name column again"

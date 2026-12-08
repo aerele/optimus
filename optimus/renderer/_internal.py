@@ -23,11 +23,12 @@ from markupsafe import Markup
 from optimus.ai_guardrails import render_validation_budget
 from optimus.analyzers.base import (
 	DEFAULT_DISPLAY_THRESHOLD_MS,
+	OWN_EXCLUDED_KEY,
 	SEVERITY_ORDER,
 	format_duration_markers,
 	format_durations,
 	installed_apps_allowlist,
-	strip_profiler_own_calls,
+	strip_own_calls,
 )
 
 # Sensitive-data redaction lives in ``optimus/redaction.py`` (pure
@@ -38,9 +39,13 @@ from optimus.analyzers.base import (
 # pre-patch contract, plus any code path where the patch didn't fire).
 # Settings-driven extras: ``OptimusConfig.sensitive_sql_columns`` /
 # ``sensitive_form_keys`` (additive never replaces the defaults).
+from optimus.dbdialect import redaction_dialect
+from optimus.redaction import is_key_bearing_endpoint as _is_key_bearing_endpoint
+from optimus.redaction import is_oauth_callback as _is_oauth_callback
 from optimus.redaction import redact_call_queries as _redact_call_queries_base
 from optimus.redaction import redact_sensitive as _redact_sensitive_base
 from optimus.redaction import redact_sql_literals as _redact_sql_literals_base
+from optimus.redaction_log import log_redaction_drift, log_redaction_failure
 
 # v0.10.0+: Pygments syntax highlighting + the diff-block helpers moved to
 # ``optimus/renderer/syntax.py``. They're imported here under the same
@@ -60,24 +65,38 @@ def _settings_extras() -> tuple[tuple[str, ...], tuple[str, ...]]:
 	"""Read the live ``sensitive_form_keys`` / ``sensitive_sql_columns`` extras
 	from Optimus Settings. Falls back to empty tuples on any error (the
 	``optimus.redaction`` defaults still apply)."""
+	from optimus.redaction_extras import form_key_extras
+
 	try:
 		from optimus.settings import get_config
 
-		cfg = get_config()
-		return (
-			tuple(getattr(cfg, "sensitive_form_keys", ()) or ()),
-			tuple(getattr(cfg, "sensitive_sql_columns", ()) or ()),
-		)
+		columns = tuple(getattr(get_config(), "sensitive_sql_columns", ()) or ())
 	except Exception:
-		return ((), ())
+		columns = ()
+	return (form_key_extras(), columns)
 
 
-def _redact_sensitive(payload):
+def _redact_sensitive(payload, mask_key=False, mask_code=False, header=False):
 	"""Redact sensitive keys from ``payload`` via
 	``optimus.redaction.redact_sensitive``, reading the live extra-keys
 	list from settings."""
 	extra_keys, _ = _settings_extras()
-	return _redact_sensitive_base(payload, extra_keys=extra_keys)
+	return _redact_sensitive_base(
+		payload, extra_keys=extra_keys, mask_key=mask_key, mask_code=mask_code, header=header
+	)
+
+
+def _redact_request_fields(rec: dict) -> None:
+	"""Mask ``rec``'s form_dict and headers in place: sensitive names, URL query secrets, and the
+	bare ``key`` of a key-bearing endpoint (reset and share links)."""
+	if isinstance(rec.get("form_dict"), dict):
+		rec["form_dict"] = _redact_sensitive(
+			rec["form_dict"],
+			mask_key=_is_key_bearing_endpoint(rec.get("path"), rec.get("cmd")),
+			mask_code=_is_oauth_callback(rec.get("path"), rec.get("cmd")),
+		)
+	if isinstance(rec.get("headers"), dict):
+		rec["headers"] = _redact_sensitive(rec["headers"], header=True)
 
 
 def _redact_sql_literals(sql_str: str) -> str:
@@ -85,14 +104,17 @@ def _redact_sql_literals(sql_str: str) -> str:
 	``optimus.redaction.redact_sql_literals``, reading the live
 	extra-columns list from settings."""
 	_, extra_cols = _settings_extras()
-	return _redact_sql_literals_base(sql_str, extra_columns=extra_cols)
+	return _redact_sql_literals_base(sql_str, extra_columns=extra_cols, dialect=redaction_dialect())
 
 
 def _redact_call_queries(calls) -> None:
 	"""Mutate ``calls`` in place, redacting each query's SQL literals via
 	``optimus.redaction.redact_call_queries`` with the live extra columns."""
 	_, extra_cols = _settings_extras()
-	_redact_call_queries_base(calls, extra_columns=extra_cols)
+	counts = _redact_call_queries_base(
+		calls, extra_columns=extra_cols, dialect=redaction_dialect(), on_error=log_redaction_failure
+	)
+	log_redaction_drift(counts)
 
 
 # Slow Query SQL longer than this many characters renders in a collapsed <details>.
@@ -105,6 +127,7 @@ def redact_finding_sql(findings) -> None:
 	Fails closed: a finding whose SQL cannot be redacted (a regex error or a
 	non-string value) loses its SQL block instead of showing it raw.
 	"""
+	dialect = redaction_dialect()
 	for finding in findings:
 		detail = finding.get("technical_detail")
 		if finding.get("finding_type") != "Slow Query" or not isinstance(detail, dict):
@@ -116,7 +139,9 @@ def redact_finding_sql(findings) -> None:
 			sql = detail["normalized_query"]
 			if not isinstance(sql, str):
 				raise TypeError(f"query is {type(sql).__name__}, not str")
-			detail["normalized_query"] = _redact_sql_literals_base(sql, extra_columns=extra_cols, strict=True)
+			detail["normalized_query"] = _redact_sql_literals_base(
+				sql, extra_columns=extra_cols, strict=True, dialect=dialect
+			)
 		except Exception as error:
 			logging.getLogger(__name__).warning(
 				"Slow Query SQL dropped from the report, redaction failed: %s", type(error).__name__
@@ -334,10 +359,52 @@ def _sanitize_report_html(value):
 
 
 def _has_renderable_callsite(f: dict) -> bool:
-	"""True when the finding has a callsite file; the report drops the rest."""
+	"""True when the finding has a callsite file (a filename in its callsite).
+
+	Reports only whether a source anchor exists, not whether the finding is
+	dropped: the keep/drop decision lives in ``_survives_callsite_filter``,
+	which keeps inherently-anchorless observational findings.
+	"""
 	detail = f.get("technical_detail") or {}
 	callsite = detail.get("callsite") or {}
 	return bool((callsite.get("filename") or "").strip())
+
+
+def _survives_callsite_filter(f: dict) -> bool:
+	"""Whether a finding survives the render-time callsite cull.
+
+	Kept when it has a renderable callsite, OR it is an observational
+	(non-actionable) finding type that is inherently anchorless and belongs in
+	the Observations section (Memory Pressure, Repeated Hot Frame and the other
+	observation-only types). Actionable findings still require an anchor: an
+	un-anchored actionable finding is the "Other (no callsite)" noise the user
+	opted to suppress in v0.7.x, so it is still dropped.
+
+	This is the single source of truth for the callsite cull, shared by the
+	render filter and ``_compute_top_severity`` so the report and the session's
+	stored Top Severity can't drift on the callsite decision. Two unrelated
+	drops applied separately in ``render`` (the "Function Not Invoked" filter
+	and the ignored-apps filter) are not mirrored here.
+	"""
+	return _has_renderable_callsite(f) or f.get("finding_type") not in _ACTIONABLE_FINDING_TYPES
+
+
+def _own_excluded_of(recording: dict) -> int:
+	"""How many of a recording's calls were dropped as Optimus's own (``OWN_EXCLUDED_KEY``)."""
+	count = recording.get(OWN_EXCLUDED_KEY)
+	return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0
+
+
+def _own_excluded_note(count: int) -> str | None:
+	"""The informational footer line for the queries left out as Optimus's own, or None for none.
+	It is not a warning: a normal session hides many. It is there so a wrongly hidden query shows."""
+	if count <= 0:
+		return None
+	from frappe import _
+
+	if count == 1:
+		return _("1 query from Optimus's own code was excluded from this report")
+	return _("{0} queries from Optimus's own code were excluded from this report").format(count)
 
 
 @render_validation_budget()
@@ -368,7 +435,11 @@ def render(
 	# Action child row with its source recording so the template can show
 	# full SQL / headers / form_dict for that action.
 	recordings_by_uuid: dict[str, dict] = {}
+	own_excluded = 0
 	if recordings:
+		from optimus.settings import own_query_app_lists
+
+		own_tracked_apps, own_installed_apps = own_query_app_lists()
 		for r in recordings:
 			uid = r.get("uuid")
 			if not uid:
@@ -376,10 +447,7 @@ def render(
 			rec_copy = dict(r)
 			# Phase K hardening: scrub sensitive-keyed values from
 			# form_dict + headers before they reach the rendered HTML.
-			if isinstance(rec_copy.get("form_dict"), dict):
-				rec_copy["form_dict"] = _redact_sensitive(rec_copy["form_dict"])
-			if isinstance(rec_copy.get("headers"), dict):
-				rec_copy["headers"] = _redact_sensitive(rec_copy["headers"])
+			_redact_request_fields(rec_copy)
 			# Phase K hardening (v0.7 GA polish): best-effort SQL
 			# parameter redaction over each call's query string. The
 			# recorder bakes parameter values into the raw SQL; we
@@ -390,8 +458,9 @@ def render(
 					dict(c) if isinstance(c, dict) else c
 					for c in rec_copy["calls"]
 				]
-				strip_profiler_own_calls(rec_copy)
+				strip_own_calls(rec_copy, own_tracked_apps, own_installed_apps)
 				_redact_call_queries(rec_copy["calls"])
+			own_excluded += _own_excluded_of(rec_copy)
 			recordings_by_uuid[uid] = rec_copy
 
 	# `idx` = the action's original position matches a finding's `action_ref`
@@ -441,15 +510,16 @@ def render(
 	# representative one (the hottest user-app frame that ran the offending
 	# query) from the recordings so their smoking-gun block can render too.
 	_attach_representative_callsites(all_findings, recordings or [], file_cache=_finding_file_cache)
-	# v0.7.x: drop findings whose callsite has no file:line. They have
-	# no actionable anchor for the reader pre-v0.7 they bucketed as
-	# "Other (no callsite)" and the user explicitly opted to suppress
-	# that bucket. Filtered AFTER ``_attach_representative_callsites``
-	# so SQL red-flag findings that DID get a representative callsite
-	# survive. The filter is global these findings also disappear
-	# from the Executive Summary, severity counts and observations
-	# so there's no phantom-row inconsistency between sections.
-	all_findings = [f for f in all_findings if _has_renderable_callsite(f)]
+	# Drop ACTIONABLE findings whose callsite has no file:line: they have no
+	# anchor for the reader pre-v0.7 they bucketed as "Other (no callsite)" and
+	# the user opted to suppress that noise. Filtered AFTER
+	# ``_attach_representative_callsites`` so SQL red-flag findings that DID get
+	# a representative callsite survive. OBSERVATIONAL types (Memory Pressure,
+	# Repeated Hot Frame and the other observation-only types) are inherently
+	# anchorless and are KEPT here so they reach the Observations section. The
+	# "Issues found" total, severity counts, Summary and observations all derive
+	# from this same ``all_findings`` so the sections stay mutually consistent.
+	all_findings = [f for f in all_findings if _survives_callsite_filter(f)]
 	# v0.7.x: "X was picked but never invoked during line profiling" is non-actionable
 	# noise it just means the replay didn't exercise that pick. The Line-Level
 	# Drilldown already notes uninvoked picks in one concise line. Drop these
@@ -830,7 +900,7 @@ def render(
 	# "myapp (3 findings, ~420ms)" → 3 cards, instead of a flat list
 	# mixing myapp + erpnext + frappe callsites. Tracked-apps order
 	# wins (user's mental model: my apps first), then remaining apps
-	# by total impact, with "Other (no callsite)" always tail.
+	# by total impact, then the "Other (no callsite)" tail bucket (observations only).
 	try:
 		from optimus.settings import get_tracked_apps
 		tracked_apps = get_tracked_apps()
@@ -876,7 +946,7 @@ def render(
 	observational_findings = _group_findings_by_root_cause(observational_findings)
 	findings_by_app = _bucket_findings_by_app(findings, tracked_apps)
 	observational_findings_by_app = _bucket_findings_by_app(
-		observational_findings, tracked_apps
+		observational_findings, tracked_apps, suppress_no_callsite_bucket=False
 	)
 	_ai_links = _ai_links_by_action(findings_by_app + observational_findings_by_app)
 
@@ -1080,6 +1150,7 @@ def render(
 		"analyzer_warnings": analyzer_warnings,
 		"ai_fix_tokens": _ai_fix_tokens,
 		"truncation_banner": truncation_banner,
+		"own_excluded_note": _own_excluded_note(own_excluded),
 		"findings_by_app": findings_by_app,
 		"observational_findings_by_app": observational_findings_by_app,
 		# v0.5.2: "findings" holds actionable items only (shown in
@@ -1276,7 +1347,9 @@ def render_raw(session_doc: Any, recordings: list[dict]) -> str:
 def _action_to_dict(child: Any) -> dict:
 	"""Flatten an Optimus Action child row to a plain dict. Normalises legacy
 	``event_type = "Background Job"`` to ``"RQ Job"`` at read time so older
-	sessions still surface the RQ-Jobs section.
+	sessions still surface the RQ-Jobs section. Readers that compare
+	``event_type == "RQ Job"`` (RQ-Jobs section, waterfall, source resolution
+	inputs) rely on this mapping.
 	"""
 	_event_type = child.event_type or ""
 	if _event_type == "Background Job":
@@ -2283,13 +2356,18 @@ def _app_from_finding(finding: dict) -> str:
 def _bucket_findings_by_app(
 	findings: list[dict],
 	tracked_apps: tuple[str, ...] = (),
+	*,
+	suppress_no_callsite_bucket: bool = True,
 ) -> list[dict]:
 	"""Group findings by app into ordered buckets, each
 	``{"app": str, "findings": list, "count": int, "total_impact_ms": float}``.
 
 	Order: tracked apps first (in the admin's configured order), then other
-	apps by total estimated impact desc, then ``_OTHER_APP_LABEL`` (no
-	resolvable callsite) as the tail bucket.
+	apps by total estimated impact desc, then the ``_OTHER_APP_LABEL`` (no
+	resolvable callsite) tail bucket. That tail bucket is emitted only when
+	``suppress_no_callsite_bucket`` is False (the observational breakdown); the
+	actionable breakdown keeps it True so anchorless actionable noise stays
+	suppressed.
 	"""
 	if not findings:
 		return []
@@ -2335,13 +2413,16 @@ def _bucket_findings_by_app(
 	# Tail buckets user-app findings come first.
 	# "Request hotspots" (hot-path findings that lost their callsite to
 	# pyinstrument's collapsing but are still typed) is kept; the
-	# generic "Other (no callsite)" bucket is suppressed entirely
-	# (v0.7.x). Findings binned into that label are typically the
-	# residue of analyzer paths that couldn't attach a representative
-	# callsite surfacing them as a generic tail bucket added noise
-	# without an actionable file:line for the developer.
+	# generic "Other (no callsite)" bucket is suppressed entirely for the
+	# actionable breakdown (v0.7.x): findings binned there are the residue of
+	# analyzer paths that couldn't attach a representative callsite, noise
+	# without an actionable file:line. The OBSERVATIONAL breakdown passes
+	# ``suppress_no_callsite_bucket=False`` so inherently-anchorless observations
+	# (Memory Pressure, Repeated Hot Frame) still render as a tail bucket.
 	if _HOTPATH_BUCKET_LABEL in buckets:
 		ordered.append(_HOTPATH_BUCKET_LABEL)
+	if not suppress_no_callsite_bucket and _OTHER_APP_LABEL in buckets:
+		ordered.append(_OTHER_APP_LABEL)
 
 	out = []
 	for app in ordered:
@@ -2362,7 +2443,13 @@ def _bucket_findings_by_app(
 def _now_iso() -> str:
 	from datetime import datetime
 
-	return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+	try:
+		from frappe.utils import now_datetime
+
+		now = now_datetime()
+	except Exception:
+		now = datetime.now()
+	return now.strftime("%Y-%m-%d %H:%M:%S")
 
 
 # v0.10.0+: duration + datetime formatting moved to

@@ -14,7 +14,7 @@ No SQL recording, pyinstrument or sidecar wraps: only line-level timings.
 
 import frappe
 
-from optimus import hooks_callbacks
+from optimus import hooks_callbacks, safe_call
 from optimus.line_profile import capture
 
 
@@ -93,7 +93,7 @@ def before_request_line_profile(*args, **kwargs) -> None:
 
 			_mon = getattr(_sys, "monitoring", None)
 			if _mon is not None and _mon.get_tool(_mon.PROFILER_ID) == "line_profiler":
-				frappe.logger().warning(
+				safe_call.log_error_line(
 					"optimus.line_profile.before_request: reclaiming orphan "
 					"tool 2 from a prior request that skipped teardown."
 				)
@@ -119,6 +119,8 @@ def before_request_line_profile(*args, **kwargs) -> None:
 			_discard_failed_start(profiler)
 	if failure is not None:
 		_log_capture_failure("line profiling before_request failed", failure)
+	elif ready:
+		_renew_active(user)
 
 
 @capture._interrupt_boundary
@@ -194,7 +196,7 @@ def before_job_line_profile(method=None, kwargs=None, **rest) -> None:
 
 			_mon = getattr(_sys, "monitoring", None)
 			if _mon is not None and _mon.get_tool(_mon.PROFILER_ID) == "line_profiler":
-				frappe.logger().warning(
+				safe_call.log_error_line(
 					"optimus.line_profile.before_job: reclaiming orphan "
 					"tool 2 from a prior job that skipped teardown."
 				)
@@ -216,6 +218,8 @@ def before_job_line_profile(method=None, kwargs=None, **rest) -> None:
 			_discard_failed_start(profiler)
 	if failure is not None:
 		_log_capture_failure("line profiling before_job failed", failure)
+	elif ready:
+		_renew_active(user)
 
 
 @capture._interrupt_boundary
@@ -232,6 +236,15 @@ def after_job_line_profile(method=None, kwargs=None, result=None, **rest) -> Non
 	failure = _finish_capture(profiler, run_uuid)
 	if failure is not None:
 		_log_capture_failure("line profiling after_job failed", failure)
+
+
+def _renew_active(user):
+	"""Renew outside the start path: a Redis error must not read as a failed start."""
+	try:
+		capture.renew_active(user)
+	except Exception as exc:
+		capture._raise_if_interrupt(exc)
+		_log_capture_failure("line profiling active key renewal failed", exc)
 
 
 def _log_capture_failure(title, failure):
