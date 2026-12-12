@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.191] - 2026-12-12
+
+### Changed
+
+- Optimus Settings no longer prints every field description under its field. Each field now has a small info icon next to its label, and clicking it shows the description, the same way ERPNext's settings pages do. This makes the long settings page much shorter. The Tracked Apps table has the same icon. The text of the descriptions is unchanged, and the intro text of each section stays visible. On Frappe 15 the icon is not available, so the descriptions keep showing under the fields as before.
+
 ## [0.12.190] - 2026-11-29
 
 ### Fixed
