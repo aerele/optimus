@@ -28,3 +28,34 @@ def test_section_intro_text_stays_inline():
 	"""A section's own text is layout, not a field description, so it is not turned into an icon."""
 	flagged = [f["fieldname"] for f in _fields("optimus_settings") if f["fieldtype"] in LAYOUT and f.get("show_description_on_click")]
 	assert not flagged
+
+
+def _by_name(doctype):
+	return {f["fieldname"]: f for f in _fields(doctype)}
+
+
+def test_paragraphs_the_field_descriptions_cover_are_gone():
+	"""These section intros only repeated what the field descriptions say; their one unique fact moved into a field."""
+	fields = _by_name("optimus_settings")
+	repeated = {
+		"skip_description", "capacity_description", "display_filters_description",
+		"thresholds_description", "severity_description", "phase2_description",
+	}
+	assert not repeated & set(fields)
+	assert "admin endpoints are always skipped" in fields["skip_request_paths"]["description"]
+
+
+def test_paragraphs_no_field_description_covers_stay():
+	"""Each of these says something no field description does (consent, privacy, app lists, retention by preset)."""
+	fields = _by_name("optimus_settings")
+	for name in (
+		"apps_description_tracked", "apps_description_ignored", "redaction_description",
+		"sensitivity_description", "ai_description", "ai_privacy_description",
+	):
+		assert fields[name]["fieldtype"] == "HTML", name
+
+
+def test_field_order_matches_the_fields():
+	doc = json.loads((DOCTYPES / "optimus_settings" / "optimus_settings.json").read_text())
+	assert set(doc["field_order"]) == {f["fieldname"] for f in doc["fields"]}
+	assert len(doc["field_order"]) == len(set(doc["field_order"]))

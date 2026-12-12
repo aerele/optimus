@@ -18,7 +18,6 @@
   "apps_description_ignored",
   "ignored_apps",
   "skip_section",
-  "skip_description",
   "skip_request_paths",
   "column_break_skip",
   "skip_users",
@@ -28,14 +27,12 @@
   "column_break_redaction",
   "sensitive_form_keys",
   "capacity_section",
-  "capacity_description",
   "max_queries_per_recording",
   "pyinstrument_sampler_interval_ms",
   "column_break_capacity",
   "hide_framework_tables",
   "background_job_wait_seconds",
   "display_filters_section",
-  "display_filters_description",
   "min_action_duration_ms",
   "column_break_display_filters",
   "large_duration_threshold_ms",
@@ -44,14 +41,12 @@
   "sensitivity_description",
   "config_profile",
   "thresholds_section",
-  "thresholds_description",
   "redundant_doc_threshold",
   "redundant_cache_threshold",
   "column_break_thresholds",
   "redundant_perm_threshold",
   "n_plus_one_min_occurrences",
   "severity_section",
-  "severity_description",
   "slow_query_threshold_ms",
   "slow_hot_path_pct_threshold",
   "slow_hot_path_min_ms",
@@ -59,7 +54,6 @@
   "hot_line_high_pct",
   "hot_line_high_min_ms",
   "phase2_section",
-  "phase2_description",
   "phase2_max_runs_per_session",
   "phase2_default_auto_expand",
   "column_break_phase2",
@@ -166,12 +160,7 @@
    "label": "Skip Rules"
   },
   {
-   "fieldname": "skip_description",
-   "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\">Patterns and users to exclude from instrumentation. Matches against request path / job kwargs / session user. The profiler's own admin endpoints are always skipped these settings extend the built-in skip list.</p>"
-  },
-  {
-   "description": "One URL prefix per line. Any request whose path starts with one of these is never profiled, even during an active session. Handy for health-check endpoints, polling APIs and the like. Lines starting with # are treated as comments. Example: /api/method/ping",
+   "description": "One URL prefix per line. Any request whose path starts with one of these is never profiled, even during an active session. Handy for health-check endpoints, polling APIs and the like. The profiler's own admin endpoints are always skipped; this list adds to that built-in list. Lines starting with # are treated as comments. Example: /api/method/ping",
    "fieldname": "skip_request_paths",
    "fieldtype": "Small Text",
    "label": "Skip Request Paths",
@@ -222,11 +211,6 @@
    "label": "Capture Capacity"
   },
   {
-   "fieldname": "capacity_description",
-   "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\">Long-running flows (bulk inserts, complex Submit chains) can exceed the per-recording query cap during analyze-time enrichment each query needs an <code>EXPLAIN</code> round-trip, so very high counts would exceed RQ's job timeout. When capped, the report covers the first N queries and the rest are truncated; a red banner at the top of the report surfaces the truncation so you know the analysis is partial.</p><p class=\"text-muted small\"><b>Default: 2000</b> comfortable for most flows. Raise to 5000 or 10000 for flows that legitimately touch more rows (e.g. Manufacturing Plan Submit creating 100+ child orders). Analyze-time cost scales roughly linearly with this value.</p>"
-  },
-  {
    "default": "2000",
    "description": "Each recording fully enriches at most this many queries (tidy formatting, a query plan and index lookups). Queries past the limit are only grouped by shape, so they still count in totals, N+1 and Top Queries, and the report shows a warning. Keep it sensible, since each enriched query adds database round-trips. Set it to 0 for no limit, which enriches every query but makes analyze time grow with the number of queries, so save that for deep investigations. Reference values: Strict: 0  ·  Recommended: 2000  ·  Relaxed: 1000.",
    "fieldname": "max_queries_per_recording",
@@ -272,11 +256,6 @@
    "fieldname": "display_filters_section",
    "fieldtype": "Section Break",
    "label": "Display Filters"
-  },
-  {
-   "fieldname": "display_filters_description",
-   "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\">These thresholds affect how Optimus <i>renders</i> the report they don't change what's captured or analyzed.</p>"
   },
   {
    "default": "0",
@@ -332,11 +311,6 @@
    "label": "Analyzer Thresholds"
   },
   {
-   "fieldname": "thresholds_description",
-   "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\">How many identical calls from the same callsite qualify as a <b>Redundant Call</b> finding and how many identical queries from the same callsite qualify as an <b>N+1</b> finding. Lower = more sensitive = more findings; higher = fewer findings but less noise.</p>"
-  },
-  {
    "default": "5",
    "description": "The same document must be loaded this many times from the same spot in the code before it is flagged as a Redundant Call. Reference values: Strict: 3  ·  Recommended: 5  ·  Relaxed: 10.",
    "fieldname": "redundant_doc_threshold",
@@ -384,11 +358,6 @@
    "fieldname": "severity_section",
    "fieldtype": "Section Break",
    "label": "Severity Thresholds"
-  },
-  {
-   "fieldname": "severity_description",
-   "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\">Tune what counts as a high-severity finding. Sites with intentionally slow analytical flows (legitimate full-table scans, large reports) want higher numbers to suppress false positives; sites with strict latency budgets want lower numbers to surface anything borderline.</p>"
   },
   {
    "default": "200",
@@ -448,11 +417,6 @@
    "fieldname": "phase2_section",
    "fieldtype": "Section Break",
    "label": "Line Profiling Defaults"
-  },
-  {
-   "fieldname": "phase2_description",
-   "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\">Defaults for the line profiling pass. The picker dialog still lets the user override these per run.</p>"
   },
   {
    "default": "10",
@@ -730,7 +694,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 13:37:08.001168",
+ "modified": "2026-12-12 20:59:39.786962",
  "modified_by": "Administrator",
  "module": "Optimus",
  "name": "Optimus Settings",
