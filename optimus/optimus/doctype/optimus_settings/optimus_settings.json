@@ -112,7 +112,8 @@
    "description": "The master on/off switch. When it is off, nothing is profiled at all, even if people have sessions running. Use it to pause profiling across the whole site without changing anyone's individual widget.",
    "fieldname": "enabled",
    "fieldtype": "Check",
-   "label": "Profiler Enabled"
+   "label": "Profiler Enabled",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "column_break_general",
@@ -125,7 +126,8 @@
    "fieldtype": "Int",
    "label": "Session Retention (days)",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "apps_section",
@@ -172,7 +174,8 @@
    "description": "One URL prefix per line. Any request whose path starts with one of these is never profiled, even during an active session. Handy for health-check endpoints, polling APIs and the like. Lines starting with # are treated as comments. Example: /api/method/ping",
    "fieldname": "skip_request_paths",
    "fieldtype": "Small Text",
-   "label": "Skip Request Paths"
+   "label": "Skip Request Paths",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "column_break_skip",
@@ -182,7 +185,8 @@
    "description": "One user email per line. Requests or jobs running as any of these users are never profiled. Handy for leaving out system or bot users such as the scheduler. Lines starting with # are treated as comments.",
    "fieldname": "skip_users",
    "fieldtype": "Small Text",
-   "label": "Skip Users"
+   "label": "Skip Users",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "redaction_section",
@@ -195,20 +199,22 @@
    "options": "<p class=\"text-muted small\">Optimus redacts <b>sensitive values at capture time</b> passwords, API keys, tokens, CSRF, cookies and authorization headers never reach Redis or the persisted report. Defaults cover 12 canonical patterns. Add domain-specific names below (one per line) to extend redaction; defaults are <b>never removed</b>. Substring match, case-insensitive. Lines starting with <code>#</code> are comments.</p>"
   },
   {
+   "description": "Extra database column names whose values should be hidden. When one of these is compared, assigned (UPDATE SET) or inserted in a query, its value is replaced with '<REDACTED>'. A name matches a whole column name, in any letter case. One name per line. Example: recovery_code, bank_account, otp_seed.",
    "fieldname": "sensitive_sql_columns",
    "fieldtype": "Small Text",
    "label": "Sensitive SQL Columns",
-   "description": "Extra database column names whose values should be hidden. When one of these is compared, assigned (UPDATE SET) or inserted in a query, its value is replaced with '<REDACTED>'. A name matches a whole column name, in any letter case. One name per line. Example: recovery_code, bank_account, otp_seed."
+   "show_description_on_click": 1
   },
   {
    "fieldname": "column_break_redaction",
    "fieldtype": "Column Break"
   },
   {
+   "description": "Extra form-field or request-header names whose values should be hidden. Each match is replaced with '<REDACTED:keyname>'. One name per line. Example: x-customer-id, recovery_code.",
    "fieldname": "sensitive_form_keys",
    "fieldtype": "Small Text",
    "label": "Sensitive Form / Header Keys",
-   "description": "Extra form-field or request-header names whose values should be hidden. Each match is replaced with '<REDACTED:keyname>'. One name per line. Example: x-customer-id, recovery_code."
+   "show_description_on_click": 1
   },
   {
    "fieldname": "capacity_section",
@@ -227,7 +233,8 @@
    "fieldtype": "Int",
    "label": "Max Queries per Recording",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "default": "1.0",
@@ -236,7 +243,8 @@
    "fieldtype": "Float",
    "label": "Sampler Interval (ms)",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "column_break_capacity",
@@ -247,7 +255,8 @@
    "description": "When ticked, the report's \"Time spent per database table\" section hides Frappe's own internal tables (things like tabDocType, tabDocField, tabSingles, tabRole and the information_schema tables) that every request touches through the framework and that you cannot act on. A short \"(N tables hidden)\" note takes their place. The other sections (top queries, per-action drill-down, full recordings) are not affected. Untick to see every table.",
    "fieldname": "hide_framework_tables",
    "fieldtype": "Check",
-   "label": "Hide framework / internal database tables in the breakdown"
+   "label": "Hide framework / internal database tables in the breakdown",
+   "show_description_on_click": 1
   },
   {
    "default": "300",
@@ -256,7 +265,8 @@
    "fieldtype": "Int",
    "label": "Wait for Background Jobs (seconds)",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "display_filters_section",
@@ -275,7 +285,8 @@
    "fieldtype": "Float",
    "label": "Min Action Duration to Show (ms)",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "column_break_display_filters",
@@ -288,7 +299,8 @@
    "fieldtype": "Float",
    "label": "Render durations in seconds above (ms)",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "analysis_tab",
@@ -311,7 +323,8 @@
    "fieldname": "config_profile",
    "fieldtype": "Select",
    "label": "Sensitivity Profile",
-   "options": "Strict\nRecommended\nRelaxed\nCustom"
+   "options": "Strict\nRecommended\nRelaxed\nCustom",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "thresholds_section",
@@ -330,7 +343,8 @@
    "fieldtype": "Int",
    "label": "Redundant get_doc Threshold",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "default": "50",
@@ -339,7 +353,8 @@
    "fieldtype": "Int",
    "label": "Redundant Cache Lookup Threshold",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "column_break_thresholds",
@@ -352,7 +367,8 @@
    "fieldtype": "Int",
    "label": "Redundant Permission Check Threshold",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "default": "10",
@@ -361,7 +377,8 @@
    "fieldtype": "Int",
    "label": "N+1 Minimum Occurrences",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "severity_section",
@@ -380,7 +397,8 @@
    "fieldtype": "Float",
    "label": "Slow Query Threshold (ms)",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "default": "25",
@@ -389,7 +407,8 @@
    "fieldtype": "Float",
    "label": "Slow Hot Path Threshold (% of action wall time)",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "default": "200",
@@ -398,7 +417,8 @@
    "fieldtype": "Float",
    "label": "Slow Hot Path Minimum (ms)",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "column_break_severity",
@@ -411,7 +431,8 @@
    "fieldtype": "Float",
    "label": "Hot Line High Severity (% of function time)",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "default": "100",
@@ -420,7 +441,8 @@
    "fieldtype": "Float",
    "label": "Hot Line High Severity Min (ms)",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "phase2_section",
@@ -439,14 +461,16 @@
    "fieldtype": "Int",
    "label": "Line Profiling: Max Runs per Session",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "default": "1",
    "description": "When ticked, the 'Auto-expand hot chain' box in the picker starts already checked. Auto-expand follows each suggested pick down the profile's call tree so the whole hot chain gets profiled in one go.",
    "fieldname": "phase2_default_auto_expand",
    "fieldtype": "Check",
-   "label": "Line Profiling: Default Auto-Expand Hot Chain"
+   "label": "Line Profiling: Default Auto-Expand Hot Chain",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "column_break_phase2",
@@ -459,7 +483,8 @@
    "fieldtype": "Int",
    "label": "Auto-Expand: Max Depth",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "default": "50",
@@ -468,7 +493,8 @@
    "fieldtype": "Float",
    "label": "Auto-Expand: Minimum Child Time (ms)",
    "non_negative": 1,
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\""
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "ai_tab",
@@ -490,7 +516,8 @@
    "description": "The master on/off switch for AI fix suggestions. Off by default. When on, findings and Steps to Reproduce are also sent to your AI provider automatically when a session reaches Ready; untick the automatic option below to stop that.",
    "fieldname": "ai_enabled",
    "fieldtype": "Check",
-   "label": "Enable AI Fix Suggestions"
+   "label": "Enable AI Fix Suggestions",
+   "show_description_on_click": 1
   },
   {
    "default": "API Key",
@@ -499,7 +526,8 @@
    "fieldname": "ai_connection_type",
    "fieldtype": "Select",
    "label": "Connection",
-   "options": "API Key\nSubscription (local CLI)"
+   "options": "API Key\nSubscription (local CLI)",
+   "show_description_on_click": 1
   },
   {
    "default": "Anthropic",
@@ -508,14 +536,16 @@
    "fieldname": "ai_provider",
    "fieldtype": "Select",
    "label": "Provider",
-   "options": "Anthropic\nOpenAI\nKimi (Moonshot)\nDeepSeek\nOpenAI-compatible"
+   "options": "Anthropic\nOpenAI\nKimi (Moonshot)\nDeepSeek\nOpenAI-compatible",
+   "show_description_on_click": 1
   },
   {
    "depends_on": "eval:doc.ai_enabled && doc.ai_provider == 'OpenAI-compatible' && doc.ai_connection_type != 'Subscription (local CLI)'",
    "description": "The HTTP(S) base address of your OpenAI-compatible endpoint, including /v1 where required. Loopback and LAN models are allowed. URL credentials, query strings, fragments and literal link-local/metadata addresses are refused. Keys are withheld over non-loopback HTTP by default. Hosted providers use their built-in address.",
    "fieldname": "ai_base_url",
    "fieldtype": "Data",
-   "label": "Base URL"
+   "label": "Base URL",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "column_break_ai",
@@ -526,22 +556,25 @@
    "description": "Leave this blank to use the provider's default model. Examples: claude-sonnet-4-6 (Anthropic), gpt-4.1-mini (OpenAI), kimi-k2-0905-preview (Kimi), deepseek-flash (DeepSeek) or the name of your local model.",
    "fieldname": "ai_model",
    "fieldtype": "Data",
-   "label": "Model"
+   "label": "Model",
+   "show_description_on_click": 1
   },
   {
+   "default": "0",
    "depends_on": "eval:doc.ai_enabled && doc.ai_connection_type != 'Subscription (local CLI)'",
+   "description": "0 uses the provider default. Set the model's supported context window so prompts and reserved output fit together.",
    "fieldname": "ai_context_tokens",
    "fieldtype": "Int",
    "label": "AI model context window (tokens)",
-   "default": "0",
-   "description": "0 uses the provider default. Set the model's supported context window so prompts and reserved output fit together."
+   "show_description_on_click": 1
   },
   {
    "depends_on": "eval:doc.ai_enabled && doc.ai_connection_type != 'Subscription (local CLI)'",
    "description": "Stored encrypted for this site. Local providers may work without a key. Changing the effective provider or endpoint clears an unchanged stored key; enter a new key explicitly for the new destination. A masked value is never sent as the key.",
    "fieldname": "ai_api_key",
    "fieldtype": "Password",
-   "label": "API Key"
+   "label": "API Key",
+   "show_description_on_click": 1
   },
   {
    "default": "Codex CLI",
@@ -550,14 +583,16 @@
    "fieldname": "ai_subscription_cli",
    "fieldtype": "Select",
    "label": "Subscription CLI",
-   "options": "Codex CLI\nClaude CLI"
+   "options": "Codex CLI\nClaude CLI",
+   "show_description_on_click": 1
   },
   {
    "depends_on": "eval:doc.ai_enabled && doc.ai_connection_type == 'Subscription (local CLI)'",
    "description": "Absolute path to the launcher of the CLI picked above, or a symlink named `codex` or `claude` (not the `.js` file). It must be owned by the bench user or root and not writable by group or others. Leave blank to auto-detect it on PATH (the native Claude install at ~/.local/bin/claude and the npm one both work). This only picks the program to run: the sign-in it uses is always your own login in ~/.codex or ~/.claude.",
    "fieldname": "ai_cli_path",
    "fieldtype": "Data",
-   "label": "CLI path (optional)"
+   "label": "CLI path (optional)",
+   "show_description_on_click": 1
   },
   {
    "depends_on": "eval:doc.ai_enabled && doc.ai_connection_type == 'Subscription (local CLI)'",
@@ -565,7 +600,8 @@
    "fieldname": "ai_subscription_status",
    "fieldtype": "Small Text",
    "label": "Subscription status",
-   "read_only": 1
+   "read_only": 1,
+   "show_description_on_click": 1
   },
   {
    "depends_on": "eval:doc.ai_enabled",
@@ -580,7 +616,8 @@
    "description": "Allow background fix suggestions on eligible findings. When off, automatic and manual refresh skip fixes and newly rendered reports omit their AI-fix blocks. Deterministic index advice remains available.",
    "fieldname": "ai_suggest_findings",
    "fieldtype": "Check",
-   "label": "Fix suggestions on findings"
+   "label": "Fix suggestions on findings",
+   "show_description_on_click": 1
   },
   {
    "default": "1",
@@ -589,7 +626,8 @@
    "fieldname": "ai_suggest_indexes",
    "fieldtype": "Check",
    "label": "Index recommendations (DB-tables breakdown, retired)",
-   "read_only": 1
+   "read_only": 1,
+   "show_description_on_click": 1
   },
   {
    "depends_on": "eval:doc.ai_enabled",
@@ -602,7 +640,8 @@
    "description": "Allow Refresh AI suggestions to rewrite Steps to Reproduce. When automatic suggestions are on, also humanize freshly captured Steps after profiling. Automatic work preserves user-written notes and stops treating captured Steps as unedited after any document save. Provider failure keeps the saved note. When off, no new Steps request is sent.",
    "fieldname": "ai_humanize_steps",
    "fieldtype": "Check",
-   "label": "Humanized \"Steps to Reproduce\""
+   "label": "Humanized \"Steps to Reproduce\"",
+   "show_description_on_click": 1
   },
   {
    "depends_on": "eval:doc.ai_enabled",
@@ -616,7 +655,8 @@
    "description": "On by default. Untick to turn automatic sending off. After profiling is saved as Ready, the finding fixes and/or captured Steps selected above are queued and sent automatically to your AI provider (Send raw values to the AI provider, below, controls raw values). This uses provider tokens and requires a background worker. Turning off stops further queued or running automatic work; an already dispatched call may still finish. If line profiling is armed, its completion can start this work. When off, request AI through Refresh AI suggestions.",
    "fieldname": "ai_auto_suggest",
    "fieldtype": "Check",
-   "label": "Run AI suggestions automatically after profiling"
+   "label": "Run AI suggestions automatically after profiling",
+   "show_description_on_click": 1
   },
   {
    "depends_on": "eval:doc.ai_enabled",
@@ -628,17 +668,19 @@
    "depends_on": "eval:doc.ai_enabled && doc.ai_auto_suggest",
    "description": "The automatic background run selects at most this many findings, ordered by severity and impact. Use 0 for all eligible findings within the run deadline, which can cost more on large sessions. In Subscription (local CLI) mode this is capped at 10 whatever you enter, and 0 means 10, to protect your plan usage. Reference values: Strict: 0; Recommended: 5; Relaxed: 3.",
    "fieldname": "ai_auto_suggest_max",
-   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
    "fieldtype": "Int",
    "label": "Max auto-suggested findings per session",
-   "non_negative": 1
+   "non_negative": 1,
+   "read_only_depends_on": "eval:doc.config_profile != \"Custom\"",
+   "show_description_on_click": 1
   },
   {
+   "default": "20",
+   "description": "Applies to manual refresh and Regenerate all. 0 means no item cap; the background run deadline still applies. In Subscription (local CLI) mode every cap above 10, and 0, is clamped to 10 to protect your plan usage.",
    "fieldname": "ai_refresh_max_findings",
    "fieldtype": "Int",
    "label": "Maximum findings per AI refresh",
-   "default": "20",
-   "description": "Applies to manual refresh and Regenerate all. 0 means no item cap; the background run deadline still applies. In Subscription (local CLI) mode every cap above 10, and 0, is clamped to 10 to protect your plan usage."
+   "show_description_on_click": 1
   },
   {
    "depends_on": "eval:doc.ai_enabled",
@@ -657,7 +699,8 @@
    "description": "One finding type per line. These types are skipped by both automatic and on-demand AI suggestions (no request is ever built for them). Matching is exact and case-sensitive. Lines starting with '#' are comments. Use the official names: Hot Line, N+1 Query, Redundant Call, Slow Background Job, Slow Query. Index findings and Framework N+1 never call the AI.",
    "fieldname": "ai_excluded_finding_types",
    "fieldtype": "Small Text",
-   "label": "Excluded finding types"
+   "label": "Excluded finding types",
+   "show_description_on_click": 1
   },
   {
    "default": "0",
@@ -665,7 +708,8 @@
    "description": "Off by default: captured SQL literals, document names and the session title are omitted from AI requests. Turn on only if sending these business values to the configured provider is acceptable. Sensitive-column redaction still applies. Source code and schema names can still be sent; use type exclusions or disable AI when these are private.",
    "fieldname": "ai_send_raw_values",
    "fieldtype": "Check",
-   "label": "Send raw values to the AI provider"
+   "label": "Send raw values to the AI provider",
+   "show_description_on_click": 1
   },
   {
    "depends_on": "eval:doc.ai_enabled",
@@ -679,13 +723,14 @@
    "fieldname": "ai_request_timeout_seconds",
    "fieldtype": "Int",
    "label": "Request timeout (seconds)",
-   "non_negative": 1
+   "non_negative": 1,
+   "show_description_on_click": 1
   }
  ],
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-11-12 19:10:00.000000",
+ "modified": "2026-12-12 13:37:08.001168",
  "modified_by": "Administrator",
  "module": "Optimus",
  "name": "Optimus Settings",
