@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.192] - 2026-12-20
+
+### Changed
+- The app logo shown on the Frappe Apps screen is now the Optimus icon instead of
+  the Aerele logo (`optimus/public/images/optimus_logo.png`).
+
+---
+
 ## [0.12.190] - 2026-11-29
 
 ### Fixed
