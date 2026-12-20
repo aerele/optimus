@@ -25,12 +25,15 @@ def boot_session(bootinfo):
 		bootinfo.optimus_enabled = bool(cfg.enabled)
 	except Exception:
 		bootinfo.optimus_enabled = True
-	# Same role check as the API, so the widget never mounts for a user it would 403.
+	# The widget is for System Managers only. The API still accepts the wider
+	# profiler roles, so a hidden widget never means a user is blocked by a 403.
 	try:
 		import frappe
 
-		from optimus.api import is_profiler_user
-		bootinfo.optimus_can_profile = is_profiler_user(frappe.session.user)
+		user = frappe.session.user
+		bootinfo.optimus_can_profile = (
+			user == "Administrator" or "System Manager" in set(frappe.get_roles(user))
+		)
 	except Exception:
 		bootinfo.optimus_can_profile = False
 	try:

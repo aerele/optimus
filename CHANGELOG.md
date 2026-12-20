@@ -8,6 +8,15 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.193] - 2026-12-21
+
+### Changed
+- The floating profiler pill is now shown to System Managers (and Administrator) only.
+  Users who only have the Optimus User role no longer see it. The profiler API itself
+  is unchanged and still accepts the Optimus User role.
+
+---
+
 ## [0.12.190] - 2026-11-29
 
 ### Fixed
