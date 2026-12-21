@@ -182,7 +182,7 @@ class TestWidgetGuard:
 
 
 class TestCanProfileFlag:
-	"""boot_session sets optimus_can_profile with the same check as the API gate."""
+	"""boot_session shows the widget to System Managers and Administrator only."""
 
 	@pytest.fixture
 	def run_boot(self, monkeypatch):
@@ -200,8 +200,8 @@ class TestCanProfileFlag:
 
 		return _run
 
-	def test_optimus_user_can_profile(self, run_boot):
-		assert run_boot("a@example.com", lambda u: ["Optimus User"]) is True
+	def test_optimus_user_does_not_see_widget(self, run_boot):
+		assert run_boot("a@example.com", lambda u: ["Optimus User"]) is False
 
 	def test_system_manager_can_profile(self, run_boot):
 		assert run_boot("a@example.com", lambda u: ["System Manager"]) is True

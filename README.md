@@ -96,11 +96,9 @@ Its color reflects state:
 | Green | Recording | A session is live. Elapsed timer is shown. Click to stop. |
 | Orange | Analyzing | Stop was clicked; the analyze worker is generating the report. |
 | Blue | Report ready | Analyze finished. Click to jump to the Optimus Session form. |
-| Gray | Disabled | The master kill-switch in Optimus Settings is off, or your user lacks the Optimus User role. |
+| Gray | Disabled | The master kill-switch in Optimus Settings is off, or your user is not a System Manager. |
 
-The widget is only shown to users with the **Optimus User** role. System
-Managers receive it automatically; you can grant it to other users via
-**User → Roles**.
+The widget is only shown to users with the **System Manager** role.
 
 The Start dialog lets you set:
 

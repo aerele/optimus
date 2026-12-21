@@ -14,7 +14,7 @@ required_apps = ["frappe"]
 # Desk assets (Phase 5)
 # ---------------------
 # The floating start/stop widget is injected into every Desk page. The widget
-# JS itself checks for the System Manager / Optimus User role before showing,
+# JS itself checks that the user is a System Manager before showing,
 # so users without permission see nothing.
 
 # v0.5.2: cache-buster is now the file's mtime + __version__ combined.
