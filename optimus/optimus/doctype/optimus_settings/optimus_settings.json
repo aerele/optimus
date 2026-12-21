@@ -131,7 +131,7 @@
   {
    "fieldname": "apps_description_tracked",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\">List the apps you build and want fixed here. Findings from any other app show up as Framework-level observations instead. If you leave this empty, Optimus decides for you. Please don't add frappe or erpnext; use <b>Ignored Apps</b> to hide them.</p>"
+   "options": "<p class=\"text-muted small\"><b>Tracked Apps</b> identifies the applications you maintain. Their findings are reported as actionable, while findings from all other applications appear under Framework-level observations. Do not add frappe or erpnext here; use <b>Ignored Apps</b> to exclude them.</p>"
   },
   {
    "fieldname": "tracked_apps",
@@ -146,7 +146,7 @@
   {
    "fieldname": "apps_description_ignored",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\">Apps listed here are left out of the report completely, which suits code you can't change yourself. A new install starts with the Frappe apps in this list, so take out any you work on.</p>"
+   "options": "<p class=\"text-muted small\"><b>Ignored Apps</b> are excluded from the report entirely, which is appropriate for code you cannot modify. New installations include the Frappe-maintained applications by default; remove any that you actively contribute to.</p>"
   },
   {
    "fieldname": "ignored_apps",
@@ -185,7 +185,7 @@
   {
    "fieldname": "redaction_description",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\">Optimus hides sensitive values such as passwords, API keys, tokens and cookies while it records, so they never reach Redis or your report. You can add more field names below, one per line. The built-in ones always stay.</p>"
+   "options": "<p class=\"text-muted small\">Sensitive values, including passwords, API keys, tokens and cookies, are redacted at capture time and are never stored in Redis or included in the report. Additional field names may be added below, one per line. The default patterns cannot be removed.</p>"
   },
   {
    "description": "Extra database column names whose values should be hidden. When one of these is compared, assigned (UPDATE SET) or inserted in a query, its value is replaced with '<REDACTED>'. A name matches a whole column name, in any letter case. One name per line. Example: recovery_code, bank_account, otp_seed.",
@@ -294,7 +294,7 @@
   {
    "fieldname": "sensitivity_description",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\">Pick a preset and Optimus sets the thresholds, capture limits and retention for you. <b>Strict</b> flags more and keeps sessions for 1 day, <b>Relaxed</b> flags less and keeps them for 7 days, and <b>Recommended</b> (the default) keeps them for 30 days. Choose <b>Custom</b> to set each value yourself.</p>"
+   "options": "<p class=\"text-muted small\">A preset configures analyzer thresholds, capture limits and retention together. <b>Strict</b> reports more findings and retains sessions for 1 day, <b>Relaxed</b> reports fewer and retains them for 7 days, and <b>Recommended</b> (the default) retains them for 30 days. Select <b>Custom</b> to configure each value individually.</p>"
   },
   {
    "default": "Recommended",
@@ -473,7 +473,7 @@
   {
    "fieldname": "ai_description",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\"><b>Enabling AI also sends findings and Steps to Reproduce automatically.</b> When a session reaches Ready, they go to your configured provider along with code and context, up to the automatic-suggestion limit. To turn that off, untick <i>Run AI suggestions automatically after profiling</i>. <i>Send raw values to the AI provider</i> in Privacy & Operations controls raw values. <a href=\"https://github.com/aerele/optimus/blob/main/docs/AI-FIXING.md\" target=\"_blank\" rel=\"noopener noreferrer\">Read the data-flow guide</a> before you switch it on.</p>"
+   "options": "<p class=\"text-muted small\"><b>Enabling AI also sends findings and Steps to Reproduce automatically.</b> When a session reaches Ready, they are transmitted to your configured provider together with code and context, up to the automatic-suggestion limit. To disable this, untick <i>Run AI suggestions automatically after profiling</i>. <i>Send raw values to the AI provider</i> in Privacy & Operations controls the inclusion of raw values. Review the <a href=\"https://github.com/aerele/optimus/blob/main/docs/AI-FIXING.md\" target=\"_blank\" rel=\"noopener noreferrer\">data-flow guide</a> before enabling AI.</p>"
   },
   {
    "default": "0",
@@ -656,7 +656,7 @@
    "depends_on": "eval:doc.ai_enabled",
    "fieldname": "ai_privacy_description",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\"><b>Send raw values</b> is off by default, so SQL literals, comments, document names and the session title are stripped out. Your source code, finding titles and schema names are still sent, so check what your provider keeps, or leave AI off.</p>"
+   "options": "<p class=\"text-muted small\"><b>Send raw values</b> is disabled by default; SQL literals, comments, document names and the session title are removed from requests. Source code, finding titles and schema names are still transmitted, so review your provider's data-retention terms or leave AI disabled.</p>"
   },
   {
    "depends_on": "eval:doc.ai_enabled",
@@ -694,7 +694,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-21 13:00:00.000000",
+ "modified": "2026-12-21 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "Optimus",
  "name": "Optimus Settings",
