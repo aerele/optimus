@@ -131,7 +131,7 @@
   {
    "fieldname": "apps_description_tracked",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\"><b>Tracked Apps</b> is an <i>allowlist</i> when populated, only those apps' findings are actionable; everything else routes to <i>Framework-level observations</i>. Leave it empty to keep the default (frappe / erpnext / hrms / lms / helpdesk / insights / crm / builder / wiki / drive / payments and pip libs are treated as framework code).</p><p class=\"text-muted small\" style=\"color:#b91c1c\"><b>Do not add frappe or erpnext to Tracked Apps.</b> Doing so flips them to \"user code\" and floods your actionable findings with framework noise the opposite of what most users want. If you want them gone, add them to <b>Ignored Apps</b> (right) instead.</p>"
+   "options": "<p class=\"text-muted small\"><b>Tracked Apps</b>: when filled, only these apps' findings are actionable; everything else goes to Framework-level observations. Leave it empty to use the default.</p><p class=\"text-muted small\">Do not add frappe or erpnext here. Add them to <b>Ignored Apps</b> instead.</p>"
   },
   {
    "fieldname": "tracked_apps",
@@ -146,7 +146,7 @@
   {
    "fieldname": "apps_description_ignored",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\"><b>Ignored Apps</b> is an <i>exclusion list</i> findings whose blame app falls in this list are <b>dropped from the report entirely</b> (both the \"Findings what to fix\" and \"Framework-level observations\" sections). Use it for apps you can't (or won't) patch. <b>Default on fresh install:</b> every Frappe-organization-maintained app is seeded <code>frappe</code>, <code>erpnext</code>, <code>hrms</code>, <code>lms</code>, <code>helpdesk</code>, <code>insights</code>, <code>crm</code>, <code>builder</code>, <code>wiki</code>, <code>drive</code>, <code>payments</code> so a typical custom-app developer doesn't see Frappe-org noise on day one. Remove the rows you actively contribute to (ERPNext core, HRMS, etc.). The \"Issues found\" stat card shows the kept count plus a \"N findings hidden\" note, so the total stays honest.</p>"
+   "options": "<p class=\"text-muted small\"><b>Ignored Apps</b>: findings from these apps are dropped from the report entirely. Use it for apps you can't or won't patch.</p><p class=\"text-muted small\">Frappe-maintained apps are listed by default on a fresh install. Remove the ones you contribute to.</p>"
   },
   {
    "fieldname": "ignored_apps",
@@ -694,7 +694,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 20:59:39.786962",
+ "modified": "2026-12-21 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Optimus",
  "name": "Optimus Settings",
