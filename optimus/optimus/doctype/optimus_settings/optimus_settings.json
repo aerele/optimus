@@ -22,7 +22,6 @@
   "column_break_skip",
   "skip_users",
   "redaction_section",
-  "redaction_description",
   "sensitive_sql_columns",
   "column_break_redaction",
   "sensitive_form_keys",
@@ -38,7 +37,6 @@
   "large_duration_threshold_ms",
   "analysis_tab",
   "sensitivity_section",
-  "sensitivity_description",
   "config_profile",
   "thresholds_section",
   "redundant_doc_threshold",
@@ -61,7 +59,6 @@
   "auto_expand_min_ms",
   "ai_tab",
   "ai_section",
-  "ai_description",
   "ai_enabled",
   "ai_connection_type",
   "ai_provider",
@@ -84,7 +81,6 @@
   "ai_auto_suggest_max",
   "ai_refresh_max_findings",
   "ai_privacy_section",
-  "ai_privacy_description",
   "ai_excluded_finding_types",
   "ai_send_raw_values",
   "column_break_ai_privacy",
@@ -181,11 +177,6 @@
    "fieldname": "redaction_section",
    "fieldtype": "Section Break",
    "label": "Redaction"
-  },
-  {
-   "fieldname": "redaction_description",
-   "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\">Sensitive values, including passwords, API keys, tokens and cookies, are redacted at capture time and are never stored in Redis or included in the report. Additional field names may be added below, one per line. The default patterns cannot be removed.</p>"
   },
   {
    "description": "Extra database column names whose values should be hidden. When one of these is compared, assigned (UPDATE SET) or inserted in a query, its value is replaced with '<REDACTED>'. A name matches a whole column name, in any letter case. One name per line. Example: recovery_code, bank_account, otp_seed.",
@@ -292,13 +283,8 @@
    "label": "Sensitivity Profile"
   },
   {
-   "fieldname": "sensitivity_description",
-   "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\">A preset configures analyzer thresholds, capture limits and retention together. <b>Strict</b> reports more findings and retains sessions for 1 day, <b>Relaxed</b> reports fewer and retains them for 7 days, and <b>Recommended</b> (the default) retains them for 30 days. Select <b>Custom</b> to configure each value individually.</p>"
-  },
-  {
    "default": "Recommended",
-   "description": "A preset for the fields below that list reference values (retention, capture, display, detection thresholds, line profiling and the AI auto-suggest cap). The named presets (Strict, Recommended, Relaxed) set those fields for you and keep them read-only. Recommended follows the shipped defaults across upgrades. Switch to Custom to set them by hand.",
+   "description": "Selecting a preset updates all the other fields below that hold reference values: analyzer thresholds, capture limits (max queries, sampler interval, background-job wait), retention, display filters, line profiling defaults and the AI auto-suggest cap. Strict catches more (more findings, more noise) and keeps sessions 1 day; Relaxed catches less and keeps them 7 days; Recommended keeps them 30 days, is the shipped default and follows future tuning across upgrades. Those fields stay read-only under a named preset; choose Custom to edit them individually.",
    "fieldname": "config_profile",
    "fieldtype": "Select",
    "label": "Sensitivity Profile",
@@ -469,11 +455,6 @@
    "fieldname": "ai_section",
    "fieldtype": "Section Break",
    "label": "AI Fix Suggestions (experimental)"
-  },
-  {
-   "fieldname": "ai_description",
-   "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\"><b>Enabling AI also sends findings and Steps to Reproduce automatically.</b> When a session reaches Ready, they are transmitted to your configured provider together with code and context, up to the automatic-suggestion limit. To disable this, untick <i>Run AI suggestions automatically after profiling</i>. <i>Send raw values to the AI provider</i> in Privacy & Operations controls the inclusion of raw values. Review the <a href=\"https://github.com/aerele/optimus/blob/main/docs/AI-FIXING.md\" target=\"_blank\" rel=\"noopener noreferrer\">data-flow guide</a> before enabling AI.</p>"
   },
   {
    "default": "0",
@@ -654,12 +635,6 @@
   },
   {
    "depends_on": "eval:doc.ai_enabled",
-   "fieldname": "ai_privacy_description",
-   "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\"><b>Send raw values</b> is disabled by default; SQL literals, comments, document names and the session title are removed from requests. Source code, finding titles and schema names are still transmitted, so review your provider's data-retention terms or leave AI disabled.</p>"
-  },
-  {
-   "depends_on": "eval:doc.ai_enabled",
    "description": "One finding type per line. These types are skipped by both automatic and on-demand AI suggestions (no request is ever built for them). Matching is exact and case-sensitive. Lines starting with '#' are comments. Use the official names: Hot Line, N+1 Query, Redundant Call, Slow Background Job, Slow Query. Index findings and Framework N+1 never call the AI.",
    "fieldname": "ai_excluded_finding_types",
    "fieldtype": "Small Text",
@@ -694,7 +669,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-21 14:00:00.000000",
+ "modified": "2026-12-21 15:00:00.000000",
  "modified_by": "Administrator",
  "module": "Optimus",
  "name": "Optimus Settings",

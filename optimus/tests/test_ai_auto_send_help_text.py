@@ -1,4 +1,4 @@
-"""Optimus Settings must say that enabling AI also sends findings automatically."""
+"""The AI settings fields must say that enabling AI also sends findings automatically."""
 
 import json
 from pathlib import Path
@@ -10,16 +10,11 @@ def _fields():
 	return {field["fieldname"]: field for field in json.loads(_SCHEMA.read_text())["fields"]}
 
 
-def test_section_text_says_findings_are_sent_automatically_and_how_to_stop():
-	text = _fields()["ai_description"]["options"]
-	assert "Enabling AI also sends findings and Steps to Reproduce automatically" in text
-	assert "When a session reaches Ready" in text
-	assert "After each analysis" not in text
-	assert "automatic-suggestion limit" in text
-	assert "Privacy mode" not in text
-	assert "Send raw values to the AI provider" in text
-	assert "Run AI suggestions automatically after profiling" in text
-	assert "untick" in text
+def test_enable_description_says_findings_are_sent_automatically_and_how_to_stop():
+	text = _fields()["ai_enabled"]["description"]
+	assert "findings and Steps to Reproduce are also sent to your AI provider automatically" in text
+	assert "when a session reaches Ready" in text
+	assert "untick the automatic option" in text
 
 
 def test_enable_description_warns_about_automatic_sending():

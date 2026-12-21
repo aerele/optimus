@@ -46,13 +46,22 @@ def test_paragraphs_the_field_descriptions_cover_are_gone():
 
 
 def test_paragraphs_no_field_description_covers_stay():
-	"""Each of these says something no field description does (consent, privacy, app lists, retention by preset)."""
+	"""The two Apps lists have no field descriptions of their own, so their paragraphs stay."""
 	fields = _by_name("optimus_settings")
 	for name in (
-		"apps_description_tracked", "apps_description_ignored", "redaction_description",
-		"sensitivity_description", "ai_description", "ai_privacy_description",
+		"apps_description_tracked", "apps_description_ignored",
 	):
 		assert fields[name]["fieldtype"] == "HTML", name
+
+
+def test_preset_description_says_it_updates_the_other_fields():
+	fields = _by_name("optimus_settings")
+	assert not {
+		"redaction_description", "sensitivity_description", "ai_description", "ai_privacy_description",
+	} & set(fields)
+	text = fields["config_profile"]["description"]
+	assert "updates all the other fields" in text
+	assert "Custom" in text
 
 
 def test_field_order_matches_the_fields():
