@@ -100,6 +100,15 @@ Its color reflects state:
 
 The widget is only shown to users with the **System Manager** role.
 
+When a profiling session finishes, fails or ends with no recorded requests, a
+popup shows the Optimus Session ID and a button that opens the record. It
+appears once per run, even if several tabs are open, and only in a visible tab.
+It waits while you are typing in a text field or while another dialog is open,
+and opens anyway after about 30 seconds. It does not appear when you are
+already on that session's form. A session that recorded no requests is shown as
+**No data** instead of **Report ready**, in the pill, the alert and the
+session form.
+
 The Start dialog lets you set:
 
 - **Label**: what shows up in the session list. Pick something
@@ -120,6 +129,9 @@ read-only sections:
 
 1. **Status + timing**: Recording / Analyzing / Ready / Failed; start
    time; analyze wall-clock duration; counts of actions and findings.
+   While a line profiling run is in progress, the header badge reads
+   **Line profile analyzing** or **Line profile recording** (in grey) instead
+   of **Ready**, and returns to **Ready** when the run finishes.
 2. **Report**: a file link plus action buttons:
    - **Download Report** / **Open Report**: the HTML report. Download asks
      for confirmation because the file holds literal SQL values, request
@@ -161,6 +173,7 @@ redacted: SQL literals, URLs and stack traces are all in the file.
 | Headers + form data | Values under sensitive keys (`Authorization`, `Cookie`, CSRF, anything matching `password\|secret\|token\|api[-_]?key\|...`) become `<REDACTED:keyname>` at capture (SQL literals of sensitive columns become `'<REDACTED>'`) |
 | User notes | bleach-sanitized HTML (strips `<script>`, `onclick`, `javascript:` URLs) |
 | Permission gate | `File.has_permission` hook: System Manager or the recording user (direct `/private/files` downloads bypass it, see above) |
+| Queries per action | Each query is listed with its callsite, and the function that issued it is shown underneath. Long names wrap, so they stay readable in full |
 | Self-contained | Yes: no CDN fonts, no external scripts, no `@import` (`test_report_a11y.py` and `tests_integration/test_safe_report_self_contained_on_real_bench.py`) |
 | PDF | Generated on request through the `download_pdf` API (there is no PDF button); once generated it is shown in the read-only **Report (PDF)** field |
 
@@ -216,6 +229,16 @@ Suggestions → Use the LLM for**:
 - **Humanized "Steps to Reproduce"**: rewrites the auto-captured
   action list into a friendly flow ("Open Sales Invoice list, click
   New, …").
+
+Instead of an API key, a developer can run AI fix suggestions through a local
+subscription CLI: **Codex CLI** (your ChatGPT plan) or **Claude CLI** (your
+Claude subscription). Set **Connection** to *Subscription (local CLI)*, choose
+the CLI, then click **Connect** to check the CLI and its sign-in. Optimus uses
+your own terminal login and keeps no token of its own. This mode is off by
+default. It requires `developer_mode` and the `optimus_allow_subscription_cli`
+site flag, it is meant for personal use on your own developer machine, and it
+must not be used on a shared or customer bench (use an API key there). See
+[`docs/AI-FIXING.md`](./docs/AI-FIXING.md) sections 6.4a (Codex) and 6.4b (Claude) for the setup steps.
 
 Turning an active AI section off disables generation for that section;
 re-rendered reports omit its stored AI block. Deterministic index advice
@@ -448,7 +471,9 @@ Consequences:
 Almost every knob a regular admin needs lives in the **Optimus Settings**
 Single doc (go to **Desk → search "Optimus Settings"**, or
 `/app/optimus-settings`). Three tabs: **General**, **Analysis**, **AI Fix
-Suggestions**. The two ops-only knobs not in the UI (memory caps, lock
+Suggestions**. On Frappe 16, each field's description sits behind a small info
+icon next to its label; click the icon to read it. On Frappe 15 the
+descriptions are shown under the fields. The two ops-only knobs not in the UI (memory caps, lock
 behaviour, etc.) live in `site_config.json`: see the next section.
 
 Resolution order for any field with both a DocType row and a
@@ -577,6 +602,8 @@ Off by default no traffic leaves your bench until you turn it on.
 | Field | Default | Purpose |
 |---|---|---|
 | **Enable AI Fix Suggestions** | ✗ off | Master switch for the entire AI feature. When off, every AI button on the Session form is hidden and the API refuses. |
+| **Connection** | `API Key` | `API Key` or `Subscription (local CLI)`. The subscription mode needs `developer_mode` and the `optimus_allow_subscription_cli` site flag, and uses your own Codex or Claude terminal login instead of an API key. |
+| **Subscription CLI** | `Codex CLI` | Shown when Connection is a subscription. `Codex CLI` or `Claude CLI`; the **Connect** button checks the selected CLI and its sign-in. |
 | **Provider** | `Anthropic` | Wire format. `Anthropic`, `OpenAI`, `Kimi`, `DeepSeek` and `OpenAI-compatible` (which requires Base URL + Model covers Ollama, LM Studio, vLLM, OpenRouter, Together, Groq). |
 | **Base URL** | _empty_ | Leave blank to use the hosted default. Required for `OpenAI-compatible`: e.g. `http://localhost:11434/v1` (Ollama), `http://localhost:1234/v1` (LM Studio). |
 | **Model** | _empty_ | Leave blank for the provider default. Examples: `claude-sonnet-4-6` (Anthropic), `gpt-4.1-mini` (OpenAI), `kimi-k2-0905-preview` (Kimi), `deepseek-flash` (DeepSeek), or your local model name. |
