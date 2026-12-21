@@ -15,7 +15,17 @@ versions may contain breaking changes see migration notes below).
   Users who only have the Optimus User role no longer see it. The profiler API itself
   is unchanged and still accepts the Optimus User role.
 
----
+## [0.12.192] - 2026-12-20
+
+### Changed
+- The app logo shown on the Frappe Apps screen is now the Optimus icon instead of
+  the Aerele logo (`optimus/public/images/optimus_logo.png`).
+
+## [0.12.191] - 2026-12-12
+
+### Changed
+
+- Optimus Settings no longer prints every field description under its field. Each field now has a small info icon next to its label, and clicking it shows the description, the same way ERPNext's settings pages do. This makes the long settings page much shorter. The Tracked Apps table has the same icon. The text of the descriptions is unchanged. The section intro paragraphs that only repeated those descriptions (Skip Rules, Capture Capacity, Display Filters, Analyzer Thresholds, Severity Thresholds and Line Profiling Defaults) are removed; the one fact only the Skip Rules paragraph had, that the profiler's own admin endpoints are always skipped, is now in the request paths description. The Redaction, Sensitivity Profile, AI Fix Suggestions and Privacy & Operations paragraphs are removed as well: the Profile field's description now says that choosing a preset updates all the other fields and lists the retention of each preset, and the Enable AI and Send raw values descriptions already carry the consent and privacy warnings. Only the two Apps paragraphs stay, cut to about two lines each. On Frappe 15 the icon is not available, so the descriptions keep showing under the fields as before.
 
 ## [0.12.190] - 2026-11-29
 
