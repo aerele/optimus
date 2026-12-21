@@ -1,4 +1,4 @@
-__version__ = "0.12.191"
+__version__ = "0.12.192"
 
 
 def safe_commit() -> None:

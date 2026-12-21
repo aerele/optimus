@@ -4,7 +4,7 @@ app_publisher = "Aerele Technologies"
 app_description = "Flow-aware performance profiler for Frappe and ERPNext"
 app_email = "hello@aerele.in"
 app_license = "mit"
-app_logo_url = "/assets/optimus/images/aerele_logo.png"  # aerele logo (optimus/public/images)
+app_logo_url = "/assets/optimus/images/optimus_logo.png"  # optimus icon (optimus/public/images)
 
 # Apps
 # ------------------
