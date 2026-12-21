@@ -131,7 +131,7 @@
   {
    "fieldname": "apps_description_tracked",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\"><b>Tracked Apps</b>: when filled, only these apps' findings are actionable; everything else goes to Framework-level observations. Leave it empty to use the default.</p><p class=\"text-muted small\">Do not add frappe or erpnext here. Add them to <b>Ignored Apps</b> instead.</p>"
+   "options": "<p class=\"text-muted small\"><b>Tracked Apps</b> defines the applications whose findings are treated as actionable. When this list is populated, findings from all other applications are reported as Framework-level observations. Leave it empty to use the default framework classification.</p><p class=\"text-muted small\">Do not add frappe or erpnext to this list. To exclude them from the report, add them to <b>Ignored Apps</b> instead.</p>"
   },
   {
    "fieldname": "tracked_apps",
@@ -146,7 +146,7 @@
   {
    "fieldname": "apps_description_ignored",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted small\"><b>Ignored Apps</b>: findings from these apps are dropped from the report entirely. Use it for apps you can't or won't patch.</p><p class=\"text-muted small\">Frappe-maintained apps are listed by default on a fresh install. Remove the ones you contribute to.</p>"
+   "options": "<p class=\"text-muted small\"><b>Ignored Apps</b> lists the applications whose findings are excluded from the report entirely. Use it for applications that you do not maintain or cannot modify.</p><p class=\"text-muted small\">A fresh installation pre-populates this list with the Frappe-maintained applications. Remove any application you actively contribute to.</p>"
   },
   {
    "fieldname": "ignored_apps",
@@ -694,7 +694,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-21 10:00:00.000000",
+ "modified": "2026-12-21 11:00:00.000000",
  "modified_by": "Administrator",
  "module": "Optimus",
  "name": "Optimus Settings",
