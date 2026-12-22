@@ -43,6 +43,12 @@ def fake_env(monkeypatch):
 	)
 	monkeypatch.setattr(frappe, "get_roles", lambda u: ["System Manager"], raising=False)
 
+	# install_handler_context replaces frappe.local.flags, which the real frappe.throw reads.
+	def fake_throw(msg, exc=Exception, **kwargs):
+		raise exc(msg)
+
+	monkeypatch.setattr(frappe, "throw", fake_throw, raising=False)
+
 	# Stub pdf_export to not actually generate
 	def fake_get_or_generate_pdf(session_uuid):
 		return f"/private/files/optimus_safe_report_{session_uuid}.pdf"

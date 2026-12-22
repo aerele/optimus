@@ -8,6 +8,51 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.193] - 2026-12-21
+
+### Changed
+- The floating profiler pill is now shown to System Managers (and Administrator) only.
+  Users who only have the Optimus User role no longer see it. The profiler API itself
+  is unchanged and still accepts the Optimus User role.
+
+## [0.12.192] - 2026-12-20
+
+### Changed
+- The app logo shown on the Frappe Apps screen is now the Optimus icon instead of
+  the Aerele logo (`optimus/public/images/optimus_logo.png`).
+
+## [0.12.191] - 2026-12-12
+
+### Changed
+
+- Optimus Settings no longer prints every field description under its field. Each field now has a small info icon next to its label, and clicking it shows the description, the same way ERPNext's settings pages do. This makes the long settings page much shorter. The Tracked Apps table has the same icon. The text of the descriptions is unchanged. The section intro paragraphs that only repeated those descriptions (Skip Rules, Capture Capacity, Display Filters, Analyzer Thresholds, Severity Thresholds and Line Profiling Defaults) are removed; the one fact only the Skip Rules paragraph had, that the profiler's own admin endpoints are always skipped, is now in the request paths description. The Redaction, Sensitivity Profile, AI Fix Suggestions and Privacy & Operations paragraphs are removed as well: the Profile field's description now says that choosing a preset updates all the other fields and lists the retention of each preset, and the Enable AI and Send raw values descriptions already carry the consent and privacy warnings. Only the two Apps paragraphs stay, cut to about two lines each. On Frappe 15 the icon is not available, so the descriptions keep showing under the fields as before.
+
+## [0.12.190] - 2026-11-29
+
+### Fixed
+
+- In the report's "Where the time went" section, the HIGH and BG JOB label no longer sits on top of the bar, where it hid the end of long bars. The bar is now a slim, fixed-width progress bar (200px) and the label has its own column between the bar and the time, so long action names are no longer cut off. Just above the mobile breakpoint, where the fixed columns would otherwise squeeze the name, the bar track narrows so long names keep enough room there as well.
+
+## [0.12.189] - 2026-11-29
+
+### Fixed
+
+- On the Optimus Session form, the header badge no longer says "Ready" while a line profiling run is still going. It now reads "Line profile analyzing" (or "Line profile recording") in grey, matching the run row and the floating pill, and goes back to "Ready" when the run finishes. The "Stop Line Profiling Run" button and the "could not include N function(s)" and "no line profiling run was started" notices are no longer yellow.
+
+## [0.12.188] - 2026-11-29
+
+### Fixed
+
+- In the report's "Queries per action" table the function name is now shown under the callsite path instead of in its own narrow column, where long names were cut off with "...". Long names wrap, so they are always readable in full.
+
+## [0.12.187] - 2026-11-29
+
+### Fixed
+
+- Findings that flag a system condition rather than a specific line of code (worker memory pressure, a hot frame repeated across several actions and similar) are no longer hidden from the report. Because they have no source location they were being dropped, so the "Issues found" count could be lower than the number of findings on the session, and a session whose most serious finding was one of these could show nothing to fix and a Top Severity of "None". They now appear in the Observations section and are counted in the total and the severity breakdown. Regenerating a report picks up the restored count; the session list's Top Severity updates the next time the session is analyzed. Findings that point at your own code are unchanged: one with no source line is still left out, since there is nothing there to open.
+
+---
+
 ## [0.12.186] - 2026-11-18
 
 ### Fixed

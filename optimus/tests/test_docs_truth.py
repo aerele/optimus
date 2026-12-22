@@ -102,7 +102,7 @@ def test_settings_help_does_not_describe_removed_features():
 def test_preset_intro_matches_retention_presets():
 	profiles = settings._PROFILES
 	assert profiles["Strict"]["session_retention_days"] < profiles["Relaxed"]["session_retention_days"]
-	intro = _fields()["sensitivity_description"]["options"]
+	intro = _fields()["config_profile"]["description"]
 	assert not re.search(r"Strict</b>[^;]*keeps data longer", intro)
 	assert not re.search(r"Relaxed</b>[^;]*prunes faster", intro)
 	for days in (profiles["Strict"]["session_retention_days"], profiles["Relaxed"]["session_retention_days"]):
