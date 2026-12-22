@@ -32,14 +32,34 @@ class _StubRecorder:
 		self.calls.append(data)
 
 
+def _install_stub_recorder(monkeypatch):
+	"""Put a fresh stub Recorder on frappe.recorder and wrap it with the production patch."""
+	import frappe.recorder as rec
+
+	monkeypatch.setattr(rec, "Recorder", type("Recorder", (_StubRecorder,), {}), raising=False)
+	optimus._patch_recorder()
+	return rec.Recorder
+
+
 @pytest.fixture(autouse=True)
 def _stub_recorder(monkeypatch):
 	"""Patch a stub Recorder when frappe.recorder is only the conftest stub."""
 	import frappe.recorder as rec
 
 	if not hasattr(rec, "Recorder"):
-		monkeypatch.setattr(rec, "Recorder", type("Recorder", (_StubRecorder,), {}), raising=False)
-		optimus._patch_recorder()
+		_install_stub_recorder(monkeypatch)
+
+
+@pytest.fixture
+def stub_recorder(monkeypatch):
+	"""The wrapped stub Recorder, also on a bench.
+
+	Frappe's real ``Recorder.__init__`` reads ``frappe.cache`` and resets ``form_dict`` and
+	``headers`` from the live request, so snapshot tests on it fail without a site and skip
+	without Frappe. The stub keeps the prefilled fields, and the wrapper under test is the
+	production one.
+	"""
+	return _install_stub_recorder(monkeypatch)
 
 
 def _Recorder():
@@ -125,8 +145,7 @@ class TestRegisterRedaction:
 # therefore exercises the production wrapper without a Frappe request or site.
 
 
-def _init_snapshot(form_dict, headers):
-	Recorder = _Recorder()
+def _init_snapshot(Recorder, form_dict, headers):
 	recorder = Recorder.__new__(Recorder)
 	recorder.form_dict, recorder.headers = form_dict, headers
 	Recorder.__init__(recorder)
@@ -134,12 +153,12 @@ def _init_snapshot(form_dict, headers):
 
 
 class TestInitRedaction:
-	def test_form_dict_with_sensitive_keys_redacted(self):
-		recorder = _init_snapshot({"password": "hunter2", "username": "alice"}, {})
+	def test_form_dict_with_sensitive_keys_redacted(self, stub_recorder):
+		recorder = _init_snapshot(stub_recorder, {"password": "hunter2", "username": "alice"}, {})
 		assert recorder.form_dict == {"password": "<REDACTED:password>", "username": "alice"}
 
-	def test_headers_with_authorization_redacted(self):
-		recorder = _init_snapshot({}, {"Authorization": "Bearer abc.def.ghi", "User-Agent": "curl/8.1"})
+	def test_headers_with_authorization_redacted(self, stub_recorder):
+		recorder = _init_snapshot(stub_recorder, {}, {"Authorization": "Bearer abc.def.ghi", "User-Agent": "curl/8.1"})
 		assert recorder.headers == {"Authorization": "<REDACTED:Authorization>", "User-Agent": "curl/8.1"}
 
 
@@ -149,7 +168,7 @@ class TestInitRedaction:
 
 
 class TestSettingsDrivenExtras:
-	def test_extra_form_keys_take_effect(self, monkeypatch):
+	def test_extra_form_keys_take_effect(self, monkeypatch, stub_recorder):
 		"""A changed setting reaches the next Recorder snapshot without a restart."""
 		import types
 
@@ -159,12 +178,12 @@ class TestSettingsDrivenExtras:
 		monkeypatch.setattr(settings, "get_config", lambda: cfg)
 		form = {"internal_reference": "form-secret", "name": "Alice"}
 		headers = {"internal_reference": "header-secret", "User-Agent": "curl/8.1"}
-		before = _init_snapshot(form, headers)
+		before = _init_snapshot(stub_recorder, form, headers)
 		assert before.form_dict == form
 		assert before.headers == headers
 
 		cfg.sensitive_form_keys = ("internal_reference",)
-		after = _init_snapshot(form, headers)
+		after = _init_snapshot(stub_recorder, form, headers)
 		assert after.form_dict == {"internal_reference": "<REDACTED:internal_reference>", "name": "Alice"}
 		assert after.headers == {"internal_reference": "<REDACTED:internal_reference>", "User-Agent": "curl/8.1"}
 

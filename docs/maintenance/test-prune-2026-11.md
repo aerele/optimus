@@ -72,6 +72,16 @@ This change restores four more D rows. There are now 13 restored declarations an
 
 Still deferred: `test_api_phase2_endpoints.py`, `test_auto_arm_phase2.py`, `test_phase2_jobs.py`, `test_session_action_gate.py`, `test_phase2_queue_ui.py`, `test_session_form_buttons.py` (PRs #156 and #157 open).
 
+## Sowmya review follow-up (2026-11-30)
+
+The three restored Recorder snapshot tests (`TestInitRedaction::test_form_dict_with_sensitive_keys_redacted`, `TestInitRedaction::test_headers_with_authorization_redacted`, `TestSettingsDrivenExtras::test_extra_form_keys_take_effect`) failed on a dev bench. There, `frappe.recorder.Recorder` is the real class: its `__init__` reads `frappe.cache` (not set up under plain pytest) and resets `form_dict` and `headers` from the live request.
+
+Fix: the new `stub_recorder` fixture always puts a fresh stub Recorder on `frappe.recorder` and wraps it with the production `_patch_recorder`. The three tests now use it, so they run the production wrapper in the unit job and on a bench. This change adds no production code.
+
+Checked: on a v16 bench the three tests failed before the fix (`AttributeError` at `frappe/recorder.py:54`) and pass after it. In a Frappe-free venv like the unit job, all 11 tests in the file pass, none skipped. A temporary mutation that skips the masking in the wrapped `__init__` makes all three fail.
+
+The same review pass found one more test of this kind. `test_api_download_pdf.py::test_download_pdf_requires_ready_status` and `::test_download_pdf_unknown_session_raises` gained `match=` in this prune. On a bench they then failed, because `install_handler_context` replaces `frappe.local.flags`, which the real `frappe.throw` reads (`'types.SimpleNamespace' object has no attribute 'mute_messages'`). The `fake_env` fixture now sets a fake `frappe.throw` that raises the message, like the other API test fixtures. Both tests pass on a bench and in the Frappe-free venv.
+
 ## Production code removed
 
 Each name had no caller outside `optimus/tests/`. The matching tests were deleted with it, or repointed to the real function first.
