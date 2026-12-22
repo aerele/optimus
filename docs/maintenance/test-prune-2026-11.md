@@ -10,7 +10,7 @@ This campaign removed low-value unit tests from the Optimus suite, lane by lane.
 - Suite time: 237 s to 196 s.
 - Coverage: lines 92.99 % to 93.11 %, branches 89.79 % to 89.93 %.
 
-The index lists 702 declarations that no longer exist under their old name (AST diff of `d51a4c6` against the working tree, every file under `optimus/tests/`; 715 before the review restores below). Of these, 602 are D (deleted), 71 are C (deleted after the check was carried into a keeper), 11 are fold (merged into a parametrized keeper), 14 are rename and 4 are move. Only D rows count toward the 594, less the D rows whose keeper needed a new assertion and the preservation fixes (see the lane table).
+The index lists 701 declarations that no longer exist under their old name (AST diff of `d51a4c6` against the working tree, every file under `optimus/tests/`; 702 before the merge of develop `49f9ab8`, 715 before the review restores below). Of these, 601 are D (deleted), 71 are C (deleted after the check was carried into a keeper), 11 are fold (merged into a parametrized keeper), 14 are rename and 4 are move. Only D rows count toward the 594, less the D rows whose keeper needed a new assertion and the preservation fixes (see the lane table).
 
 ## Recover a deleted test
 
@@ -81,6 +81,8 @@ Fix: the new `stub_recorder` fixture always puts a fresh stub Recorder on `frapp
 Checked: on a v16 bench the three tests failed before the fix (`AttributeError` at `frappe/recorder.py:54`) and pass after it. In a Frappe-free venv like the unit job, all 11 tests in the file pass, none skipped. A temporary mutation that skips the masking in the wrapped `__init__` makes all three fail.
 
 The same review pass found one more test of this kind. `test_api_download_pdf.py::test_download_pdf_requires_ready_status` and `::test_download_pdf_unknown_session_raises` gained `match=` in this prune. On a bench they then failed, because `install_handler_context` replaces `frappe.local.flags`, which the real `frappe.throw` reads (`'types.SimpleNamespace' object has no attribute 'mute_messages'`). The `fake_env` fixture now sets a fake `frappe.throw` that raises the message, like the other API test fixtures. Both tests pass on a bench and in the Frappe-free venv.
+
+Merge of develop `49f9ab8` (2026-12-22): #174 changed the rule this prune relied on. Observational findings with no callsite now render. #174 rewrote `test_finding_without_callsite_goes_to_other_bucket` to assert the new rule and added four tests (`test_other_bucket_kept_when_suppression_off`, `test_observational_no_callsite_counted_in_issues_found`, `test_observations_mixed_callsite_buckets_render`, `test_actionable_no_callsite_does_not_inflate_issues_found`). The merge keeps all five, and that row is now marked `kept (rewritten on develop by #174)`. `test_other_bucket_absent_when_no_uncallsite_findings` stays deleted: develop did not change it. The nominal removal count is now 580, and the conservative range is 580 to 594. The declaration and collected-test counts at the top are for the branch before this merge: they do not include the tests that develop added.
 
 ## Production code removed
 
@@ -688,7 +690,7 @@ One table per test file, in path order. Node ids are `optimus/tests/<file>::<Cla
 
 | Test | Mark | Keeper | Lane |
 |---|---|---|---|
-| `optimus/tests/test_app_bucketing_render.py::test_finding_without_callsite_goes_to_other_bucket` | D | `optimus/tests/test_app_bucketing_render.py::TestIgnoredAppsFilter::test_findings_with_no_callsite_are_suppressed_in_render` (+1) | L4 |
+| `optimus/tests/test_app_bucketing_render.py::test_finding_without_callsite_goes_to_other_bucket` | kept (rewritten on develop by #174) | `optimus/tests/test_app_bucketing_render.py::test_finding_without_callsite_goes_to_other_bucket` | L4 |
 
 ### test_app_priority_split.py
 

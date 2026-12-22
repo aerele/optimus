@@ -3554,7 +3554,7 @@ def _compute_top_severity(findings: list) -> str:
 	severities = {
 		f.severity
 		for f in findings
-		if renderer._has_renderable_callsite(renderer._finding_to_dict(f, file_cache=file_cache))
+		if renderer._survives_callsite_filter(renderer._finding_to_dict(f, file_cache=file_cache))
 	}
 	for level in ("High", "Medium", "Low"):
 		if level in severities:

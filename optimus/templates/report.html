@@ -355,20 +355,12 @@
   table.queries-flat-table col.col-idx      { width: 44px; }
   table.queries-flat-table col.col-num      { width: 110px; }
   table.queries-flat-table col.col-copies   { width: 60px; }
-  table.queries-flat-table col.col-function { width: 16%; }
-  table.queries-flat-table col.col-callsite { width: 28%; }
-  /* One line with an ellipsis; the full name stays in the text and title. */
-  table.queries-flat-table td.fn-cell code {
-    display: block;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    /* Room below the baseline so overflow:hidden doesn't clip underscores. */
-    line-height: 1.5;
-    padding-bottom: 2px;
-  }
-  @media print {
-    table.queries-flat-table td.fn-cell code { white-space: normal; overflow-wrap: anywhere; }
+  table.queries-flat-table col.col-callsite { width: 40%; }
+  /* The function name sits on its own line under the callsite path and wraps
+     rather than truncating, so it is always readable in full. */
+  table.queries-flat-table td.callsite-cell code { overflow-wrap: anywhere; }
+  table.queries-flat-table td.callsite-cell code.callsite-fn {
+    display: block; margin-top: 2px; color: var(--ink-soft);
   }
 
   /* Tight horizontal padding for the # column so 1-3 digit row
@@ -887,14 +879,15 @@
     background: var(--bg-paper); border: 1px solid var(--rule);
     border-radius: 6px; padding: 18px 20px;
   }
-  /* 340px label column (was 240px) so typical 47-49 char action labels
+  /* The name column takes all the space left over so long action labels
      like "POST /api/method/erpnext.accounts.utils.recompute" fit without
-     ellipsis. The bar track (1fr) auto-shrinks to make room; the bar's
-     relative scaling within its track is unchanged (still 100% of track
-     for the longest action). Duration column unchanged at 88px. */
+     ellipsis. The bar track is a fixed 200px; its relative scaling is
+     unchanged (100% of track for the longest action). Duration column is
+     88px. The severity label has its own 64px column so it never sits on
+     the bar. */
   .waterfall-row {
-    display: grid; grid-template-columns: 340px 1fr 88px;
-    gap: 12px; align-items: center; padding: 6px 0; font-size: 12.5px;
+    display: grid; grid-template-columns: minmax(0, 1fr) 200px 64px 88px;
+    gap: 12px; align-items: center; padding: 8px 0; font-size: 12.5px;
   }
   .waterfall-row + .waterfall-row { border-top: 1px solid var(--rule); }
   .waterfall-name {
@@ -902,16 +895,17 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .waterfall-track {
-    height: 18px; background: var(--bg-tint);
-    border-radius: 3px; position: relative; overflow: hidden;
+    height: 8px; background: var(--bg-tint);
+    border-radius: 4px; position: relative; overflow: hidden;
   }
   .waterfall-bar {
     position: absolute; height: 100%; background: var(--info);
-    border-radius: 3px; left: 0; top: 0;
+    border-radius: 4px; left: 0; top: 0;
   }
   .waterfall-bar.hot { background: var(--accent); }
   .waterfall-bar.bg  { background: var(--warn); }
   .waterfall-time {
+    grid-column: 4;
     font-family: var(--mono); font-size: 12px; text-align: right;
     color: var(--ink-soft); font-variant-numeric: tabular-nums;
   }
@@ -920,7 +914,7 @@
      reuses the --X-soft bg + --X text pairing so it's legible over any bar and
      passes AA in light + dark. */
   .bar-label {
-    position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+    grid-column: 3; justify-self: center; white-space: nowrap;
     font-family: var(--sans); font-size: 9px; font-weight: 700;
     text-transform: uppercase; letter-spacing: 0.04em;
     padding: 1px 5px; border-radius: 3px; line-height: 1.4;
@@ -928,9 +922,22 @@
   .bar-label.hot { background: var(--accent-soft); color: var(--accent); }
   .bar-label.bg  { background: var(--warn-soft); color: var(--warn); }
 
+  /* Just above the stacking breakpoint the fixed bar + label + duration
+     columns would squeeze the name column below what a typical action label
+     needs (e.g. "POST /api/method/erpnext.accounts.utils.recompute"), cutting
+     it off with an ellipsis. Slim the bar track here so the name keeps room;
+     the bar's relative scaling (100% of track for the longest action) is
+     unchanged, and the severity label keeps its own column. */
+  @media (max-width: 860px) and (min-width: 761px) {
+    .waterfall-row { grid-template-columns: minmax(0, 1fr) 120px 64px 88px; }
+  }
+
   /* Responsive - Phase C: stack the waterfall + action plan rows. */
   @media (max-width: 760px) {
-    .waterfall-row { grid-template-columns: 1fr; gap: 4px; }
+    .waterfall-row { grid-template-columns: 1fr auto; gap: 4px 12px; }
+    .waterfall-name, .waterfall-track { grid-column: 1 / -1; }
+    .bar-label { grid-column: 1; justify-self: start; }
+    .waterfall-time { grid-column: 2; }
     .action-step { grid-template-columns: 30px 1fr; }
     .action-step .gain {
       grid-column: 1 / -1; text-align: left; margin-top: 4px;
@@ -3020,9 +3027,9 @@
         <div class="waterfall-name" title="{{ row.name }}">{{ row.name }}</div>
         <div class="waterfall-track">
           <div class="waterfall-bar{% if row.kind == 'hot' %} hot{% elif row.kind == 'bg' %} bg{% endif %}" style="width: {{ row.width_pct }}%;"></div>
-          {# a11y: redundant text label so severity survives without colour. #}
-          {% if row.kind == 'hot' %}<span class="bar-label hot">High</span>{% elif row.kind == 'bg' %}<span class="bar-label bg">BG job</span>{% endif %}
         </div>
+        {# a11y: redundant text label so severity survives without colour. Sits in its own column, beside the bar. #}
+        {% if row.kind == 'hot' %}<span class="bar-label hot">High</span>{% elif row.kind == 'bg' %}<span class="bar-label bg">BG job</span>{% endif %}
         <div class="waterfall-time{% if row.is_hot_text %} hot{% endif %}">{{ row.duration_display }}</div>
       </div>
       {% endfor %}
@@ -3710,7 +3717,6 @@
         <col class="col-action">
         <col class="col-num">
         <col class="col-copies">
-        <col class="col-function">
         <col class="col-callsite">
       </colgroup>
       <thead>
@@ -3719,7 +3725,6 @@
           <th>Action</th>
           <th class="num">Duration <small class="scope-tag">per hit</small></th>
           <th class="num">Copies</th>
-          <th>Function</th>
           <th>Callsite</th>
         </tr>
       </thead>
@@ -3730,8 +3735,7 @@
           <td>{{ r.action }}</td>
           <td class="num">{{ fmt_ms(r.duration, 1) }}</td>
           <td class="num">{% if r.copies and r.copies > 1 %}{{ r.copies }}×{% endif %}</td>
-          <td class="fn-cell">{% if r.function %}<code class="small" title="{{ r.function }}">{{ r.function }}</code>{% else %}<span class="muted">&mdash;</span>{% endif %}</td>
-          <td>{% if r.callsite %}<code class="small">{{ r.callsite }}</code>{% endif %}</td>
+          <td class="callsite-cell">{% if r.callsite %}<code class="small">{{ r.callsite }}</code>{% endif %}{% if r.function %}<code class="small callsite-fn" title="{{ r.function }}">{{ r.function }}</code>{% endif %}</td>
         </tr>
       {% endfor %}
       </tbody>
