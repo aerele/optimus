@@ -43,6 +43,12 @@ def fake_env(monkeypatch):
 	)
 	monkeypatch.setattr(frappe, "get_roles", lambda u: ["System Manager"], raising=False)
 
+	# install_handler_context replaces frappe.local.flags, which the real frappe.throw reads.
+	def fake_throw(msg, exc=Exception, **kwargs):
+		raise exc(msg)
+
+	monkeypatch.setattr(frappe, "throw", fake_throw, raising=False)
+
 	# Stub pdf_export to not actually generate
 	def fake_get_or_generate_pdf(session_uuid):
 		return f"/private/files/optimus_safe_report_{session_uuid}.pdf"
@@ -66,10 +72,10 @@ def test_download_pdf_returns_file_url(fake_env):
 
 
 def test_download_pdf_requires_ready_status(fake_env):
-	with pytest.raises(Exception):
+	with pytest.raises(Exception, match="Cannot generate PDF for session in 'Failed' state"):
 		api.download_pdf(session_uuid="uuid-failed")
 
 
 def test_download_pdf_unknown_session_raises(fake_env):
-	with pytest.raises(Exception):
+	with pytest.raises(Exception, match="No Optimus Session found for uuid nonexistent"):
 		api.download_pdf(session_uuid="nonexistent")
