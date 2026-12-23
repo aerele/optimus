@@ -377,7 +377,7 @@ The exact set lives in `optimus/ai_fix.py::AI_ELIGIBLE_FINDING_TYPES`. A test (`
 
 ### 5.1 Per-type opt-out (`ai_excluded_finding_types`)
 
-`Optimus Settings → AI → Privacy & Operations → Excluded finding types` is a multi-line list. Each line names one of the five types above (exact match, case-sensitive). Lines starting with `#` are comments. Listed types are skipped in **both** auto-suggest and on-demand calls no payload is built, no request is sent, Refresh AI suggestions counts them as excluded in its toast, and the analyze-time step adds an analyzer note.
+`Optimus Settings → AI → Privacy & Operations → Excluded finding types` is a multi-line list. Each line names one of the five types above (exact match, case-sensitive). Lines starting with `#` are comments. Listed types are skipped in **both** auto-suggest and on-demand calls no payload is built, no request is sent, Refresh AI suggestions and the automatic step after analysis both count them as excluded, and the AI refresh banner on the session form shows how many.
 
 Use this when the SQL or source for a particular finding category embeds business logic you don't want flowing to a hosted provider:
 
@@ -643,8 +643,8 @@ Signals from index advice, the Hot Line gate and Refresh AI suggestions. The `op
 | AI refresh Steps state `failed` | The Steps to Reproduce rewrite failed; the toast quotes why. The old steps are kept. | The message says what to do; the Error Log row is `optimus ai refresh item`. |
 | Refresh AI suggestions toast "A refresh is already running for this session" | Another refresh of the same session (another tab, another user) is still running. Nothing was counted or billed. | Wait for it to finish, then reload the form. Expired work is recovered from the SQL lease and deadline. The form distinguishes interrupted work and offers an explicit resume. |
 | A Slow Background Job says it "names no source line" or "hot frame is in framework or library code", or "could not check this Slow Background Job" with `optimus: slow-job gate failed: <ErrorType>` in the log | The gate found nothing concrete to send, or raised (fail closed). | Open the job's Line-Level Drilldown. If the check failed repeatedly, send the log line to the Optimus maintainers. |
-| Refresh toast `gated` ("were not sent to the AI") | Those findings get Optimus's own advice or a note in the report, not an AI suggestion (a gated Hot Line, a Framework N+1, an old Redundant Call). Index findings are not counted. | Nothing to fix; each finding says why. |
-| Refresh toast `excluded` | The finding's type is listed under Excluded finding types in Optimus Settings. | Remove the type from that list to let the AI see it (section 5.1). |
+| AI refresh banner `gated` ("were not sent to the AI") | Those findings get Optimus's own advice, not an AI suggestion (a gated Hot Line, a Framework N+1, an old Redundant Call). Index findings are not counted. The count includes findings that the report hides because their app is under Ignored Apps. | Nothing to fix. |
+| AI refresh banner `excluded` ("left out: their type is listed") | The finding's type is listed under Excluded finding types in Optimus Settings. | Remove the type from that list to let the AI see it (section 5.1). |
 | A run stays in Analyzing or becomes Failed with "its analyze heartbeat lapsed" | The analyze job stopped renewing its single-flight flag (timeout, crash or a lost Redis key); the janitor then marked the run Failed. | Look for `optimus` heartbeat lines in `logs/optimus.log`, then retry from a console: `optimus.analyze.run('<session_uuid>')`. |
 
 ## 7. Threat model

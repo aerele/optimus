@@ -25,8 +25,12 @@ import optimus  # noqa: F401 triggers _patch_recorder at import-time
 class _StubRecorder:
 	"""The Recorder shape the patch wraps, for runs without a bench."""
 
-	def __init__(self, *args, **kwargs):
+	def __init__(self, *args, snapshot=None, **kwargs):
 		self.calls = []
+		# Frappe's Recorder fills these inside __init__, so the wrapper must mask after the
+		# original runs. Callers that prefill the fields themselves pass no snapshot.
+		if snapshot is not None:
+			self.form_dict, self.headers = snapshot
 
 	def register(self, data):
 		self.calls.append(data)
@@ -55,9 +59,9 @@ def stub_recorder(monkeypatch):
 	"""The wrapped stub Recorder, also on a bench.
 
 	Frappe's real ``Recorder.__init__`` reads ``frappe.cache`` and resets ``form_dict`` and
-	``headers`` from the live request, so snapshot tests on it fail without a site and skip
-	without Frappe. The stub keeps the prefilled fields, and the wrapper under test is the
-	production one.
+	``headers`` from the live request, so snapshot tests on it fail without a site. The stub
+	fills those fields from ``snapshot`` inside its own ``__init__``, as Frappe does, and the
+	wrapper under test is the production one.
 	"""
 	return _install_stub_recorder(monkeypatch)
 
@@ -141,15 +145,12 @@ class TestRegisterRedaction:
 # ---------------------------------------------------------------------------
 # Recorder.__init__ redacts form_dict + headers as the recorder snapshots them.
 # ---------------------------------------------------------------------------
-# The stub leaves the snapshot fields intact. Calling the patched initializer
-# therefore exercises the production wrapper without a Frappe request or site.
+# The stub fills the snapshot fields inside __init__, as Frappe does. Calling the patched
+# initializer therefore exercises the production wrapper without a Frappe request or site.
 
 
 def _init_snapshot(Recorder, form_dict, headers):
-	recorder = Recorder.__new__(Recorder)
-	recorder.form_dict, recorder.headers = form_dict, headers
-	Recorder.__init__(recorder)
-	return recorder
+	return Recorder(snapshot=(form_dict, headers))
 
 
 class TestInitRedaction:

@@ -247,6 +247,8 @@ function _ai_progress_banner(frm, state) {
 			Math.max(run.uncertain || 0, run.blocked_uncertain || 0), run.not_reached || 0, usage.tokens_reported || 0]);
 	if (usage.incomplete_attempts) text += " " + __("Provider usage is incomplete; these counts are not an exact bill.");
 	if (run.failed) text += " " + __("Saved suggestions are kept.") + " " + _ai_error_guidance();
+	if (run.gated) text += " " + __("{0} finding(s) were not sent to the AI. Where the report shows them, it gives Optimus's own advice.", [run.gated]);
+	if (run.excluded) text += " " + __("{0} finding(s) left out: their type is listed under Excluded finding types in Optimus Settings.", [run.excluded]);
 	if (run.render_pending) text += " " + (_can_act(frm)
 		? __("Saved answers still need a report update. Use Regenerate Reports after the refresh stops.")
 		: __("Saved answers still need a report update. Ask the session owner to regenerate the report."));

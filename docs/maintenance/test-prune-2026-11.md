@@ -84,6 +84,8 @@ The same review pass found one more test of this kind. `test_api_download_pdf.py
 
 Merge of develop `49f9ab8` (2026-12-22): #174 changed the rule this prune relied on. Observational findings with no callsite now render. #174 rewrote `test_finding_without_callsite_goes_to_other_bucket` to assert the new rule and added four tests (`test_other_bucket_kept_when_suppression_off`, `test_observational_no_callsite_counted_in_issues_found`, `test_observations_mixed_callsite_buckets_render`, `test_actionable_no_callsite_does_not_inflate_issues_found`). The merge keeps all five, and that row is now marked `kept (rewritten on develop by #174)`. `test_other_bucket_absent_when_no_uncallsite_findings` stays deleted: develop did not change it. The nominal removal count is now 580, and the conservative range is 580 to 594. The declaration and collected-test counts at the top are for the branch before this merge: they do not include the tests that develop added.
 
+Merge of develop `30db0c3` (2026-12-23): #182 rewrote `TestSettingsDrivenExtras::test_extra_form_keys_take_effect` for #167, in the same class where this branch already has its own rewrite (see the 2026-11-23 follow-up, point 3). Two methods with one name would let the second silently replace the first, so the merge keeps this branch's version. It also masks a key that the default patterns leave alone (`internal_reference`), and it checks the snapshot before and after the setting changes. A mutation that ignores `sensitive_form_keys` in the Recorder patch still makes it fail. #182's version filled `form_dict` and `headers` inside the stub's `__init__`, as Frappe does, so it also failed when the wrapper masked before the original `__init__` ran. To keep that check, `_StubRecorder` now takes `snapshot=(form_dict, headers)` and fills the fields inside `__init__`, and `_init_snapshot` passes it. With the original `__init__` call moved after the masking, the three snapshot tests fail.
+
 ## Production code removed
 
 Each name had no caller outside `optimus/tests/`. The matching tests were deleted with it, or repointed to the real function first.
@@ -107,7 +109,7 @@ Kept on purpose, although no code calls them or only tests do:
 
 - `ai_guardrails.stored_sql_violations`: kept seam: nothing calls it now (follow-up 1).
 - `redis_keys.ai_refresh_inflight`: documented refresh lock; `KEY_PATTERNS` and `docs/REDIS-SCHEMA.md` still describe it.
-- `analyze._ai_call_timeout`, `analyze._note_ai_selection`: callers removed in `e4db355`; kept seams (follow-ups 3, 4).
+- `analyze._ai_call_timeout`, `analyze._note_ai_selection`: callers removed in `e4db355`; kept seams (follow-ups 3, 4). #182 removed `_note_ai_selection` and shows the counts in the AI refresh banner.
 - `api._ai_session_gate`: kept seam: the live refill never runs the check (follow-up 5).
 - `index_recipes.HOOK_EVENTS`, `_ENSURE_FUNCTION`, `_valued`: test-only names, not on the plan.
 - `settings.read_schema_sentinel`: documented future hook, not on the plan.
@@ -1888,7 +1890,7 @@ One table per test file, in path order. Node ids are `optimus/tests/<file>::<Cla
 1. `ai_guardrails.stored_sql_violations` has no caller; nothing runs the SQL-safety check (kept seam).
 2. `redis_keys.ai_refresh_inflight` has no caller; `KEY_PATTERNS` and `docs/REDIS-SCHEMA.md` still describe the lock (kept seam).
 3. `analyze._ai_call_timeout` lost its caller in `e4db355` (kept seam).
-4. `analyze._note_ai_selection` lost its caller in `e4db355`; the gated or excluded warning is no longer shown (kept seam).
+4. `analyze._note_ai_selection` lost its caller in `e4db355`; the gated or excluded warning is no longer shown (kept seam). Fixed by #182 (issue #163): the helper is removed and the AI refresh banner shows both counts.
 5. `api._ai_session_gate`: the live `refill_ai_suggestions` never runs `ai_fix.is_available()` (kept seam).
 6. The two permission-downgrade checks (`ai_guardrails.py:726-732`, `ai_fix_checks.py:585`) mask each other; no test fails if only one is disabled.
 7. `_persist` keeps the notes a user wrote; now tested (L2 R-2). No issue needed, mention in the PR.
@@ -1898,10 +1900,10 @@ One table per test file, in path order. Node ids are `optimus/tests/<file>::<Cla
 11. `test_settings_envelope_rollout.py::TestSettingsEnvelopeDriftHandling::test_drift_falls_through_to_resolve` could not fail (fake cache `get_value` lacked `expires`); repaired in `827ee11`.
 12. Pre-existing: the CLS poor and good thresholds (0.25 and 0.1) are asserted by no test.
 13. Pre-existing: the floating widget `visibilitychange` refresh has no behaviour test.
-14. Pre-existing AI weak spots: `ai_link_allowed` accepts `github.com/frappe-evil/x`; 0x7F is not in the bad-character tests; `_read_cli_reply` trailing-text and FIFO guards, `_cli_login_ok` Codex memo TTL, auth-retry cache clear and stale-sandbox owner check, `_session_call_metadata` ambient id and the `_kill_process_group` SIGKILL fallback are untested; `@` in `_AI_LINK_BAD_SUBSTRINGS` is redundant.
+14. Pre-existing AI weak spots: `ai_link_allowed` accepts `github.com/frappe-evil/x`; 0x7F is not in the bad-character tests (both now tested by #182, issue #168); `_read_cli_reply` trailing-text and FIFO guards, `_cli_login_ok` Codex memo TTL, auth-retry cache clear and stale-sandbox owner check, `_session_call_metadata` ambient id and the `_kill_process_group` SIGKILL fallback are untested; `@` in `_AI_LINK_BAD_SUBSTRINGS` is redundant.
 15. SECURITY, pre-existing, highest priority: the `export_session` ownership check in `optimus/api.py` (about line 1480, "You can only export your own sessions") has no behaviour test; replacing it with `pass` fails nothing. Add a test like `drain_progress`'s `test_permission_gate_runs_before_any_store_read`.
 16. Closed by the Sowmya review follow-up: `TestSettingsDrivenExtras::test_extra_form_keys_take_effect` now checks the patched Recorder snapshot path, including a live settings change and both form and header values.
-17. Pre-existing: `ai_link_allowed` accepts `github.com/frappe-evil/x` (same as item 14); add it to `_LOOKALIKES`.
+17. Pre-existing: `ai_link_allowed` accepts `github.com/frappe-evil/x` (same as item 14); add it to `_LOOKALIKES`. Done in #182 (issue #168).
 18. Pre-existing: no test pins the Error Log titles "optimus scheduler check" and "optimus inline cap mark Failed", or the inline-analyze dedupe key (`api.py` about lines 703-741).
 19. Pre-existing: duplicates between `_CLI_DISABLED_FEATURES` as a list and as a set are not caught.
 20. Pre-existing: `ai_jobs.py:335`, a provider failure with `sent_unknown` becoming "uncertain" in the worker, is tested only at the store layer. Also untested: the `sql_work` rollback_error message, the janitor retention-delete failure log, and the `analyze.py:725` drain enqueue failure.

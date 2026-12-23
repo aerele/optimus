@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.194] - 2026-12-22
+
+### Fixed
+
+- The Optimus Session form again says how many findings were not sent to the AI because Optimus gives its own advice for them, and how many were left out because their type is listed under Excluded finding types. The counts were still recorded on every run, but nothing showed them since AI refresh moved to the background. They now appear in the AI refresh banner, for the automatic run after analysis as well as for a manual refresh.
+
 ## [0.12.193] - 2026-12-21
 
 ### Changed

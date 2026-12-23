@@ -134,9 +134,18 @@ def test_administrator_defers_true(monkeypatch):
 
 
 def test_no_attached_to_name_denies_false(monkeypatch):
-	_patch(monkeypatch)
+	"""Without a name the lookup could match any session, so even a user it would return is denied."""
+	_patch(monkeypatch, recording_user="owner@example.com")
 	doc = _doc(attached_to_name=None)
-	assert permissions.file_has_permission(doc, "read", user="stranger@example.com") is False
+	assert permissions.file_has_permission(doc, "read", user="owner@example.com") is False
+
+
+@pytest.mark.parametrize("ptype", ["write", "delete", "create"])
+@pytest.mark.parametrize("roles", [(), ("System Manager",)])
+def test_generated_files_cannot_be_changed_through_the_hook(monkeypatch, ptype, roles):
+	"""Only the profiler's own code replaces a generated file, whoever asks."""
+	_patch(monkeypatch, roles=roles, recording_user="owner@example.com")
+	assert permissions.file_has_permission(_doc(), ptype, user="owner@example.com") is False
 
 
 def test_stranger_denies_false(monkeypatch):
