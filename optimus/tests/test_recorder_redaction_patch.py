@@ -188,27 +188,33 @@ class TestSettingsDrivenExtras:
 		assert "'<REDACTED>'" in stored
 
 	def test_extra_form_keys_take_effect(self, monkeypatch):
-		"""Custom form/header keys via settings extend the default redaction."""
+		"""Custom form/header keys via settings reach the patched ``Recorder.__init__``. The key is
+		one the default patterns leave alone, so only the setting can mask it."""
 		import types
 
 		from optimus import settings as _settings
 
 		def _fake_get_config():
 			return types.SimpleNamespace(
-				sensitive_form_keys=("recovery_code",),
+				sensitive_form_keys=("loyalty_ref",),
 				sensitive_sql_columns=(),
 			)
 
 		monkeypatch.setattr(_settings, "get_config", _fake_get_config, raising=False)
 
-		from optimus.redaction import redact_sensitive
+		import frappe.recorder as rec
 
-		# Same call shape the patched __init__ uses.
-		_, _ = (), ()
-		extra_keys = _fake_get_config().sensitive_form_keys
-		out = redact_sensitive({"recovery_code": "abc", "name": "Alice"}, extra_keys=extra_keys)
-		assert out["recovery_code"] == "<REDACTED:recovery_code>"
-		assert out["name"] == "Alice"
+		class Recorder(_StubRecorder):
+			def __init__(self):
+				super().__init__()
+				self.form_dict = {"loyalty_ref": "abc", "name": "Alice"}
+				self.headers = {"loyalty_ref": "def", "User-Agent": "curl/8.1"}
+
+		monkeypatch.setattr(rec, "Recorder", Recorder, raising=False)
+		optimus._patch_recorder()
+		recorder = Recorder()
+		assert recorder.form_dict == {"loyalty_ref": "<REDACTED:loyalty_ref>", "name": "Alice"}
+		assert recorder.headers == {"loyalty_ref": "<REDACTED:loyalty_ref>", "User-Agent": "curl/8.1"}
 
 	def test_config_read_that_records_sql_does_not_recurse(self, monkeypatch):
 		"""On a config cache miss get_config queries the DB, and the recorder registers those queries too."""

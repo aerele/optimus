@@ -1408,10 +1408,11 @@ def live_run(docname):
 
 
 def _selection_counts(docname, include_fixes, resume_from=None):
-	"""``(gated, excluded)``: the findings the selection leaves out, as #71's Refresh toasts
-	report them (``AiSelection.gated`` and ``.excluded``), taken at admission and kept on the
-	run for the page. Both are zero when no fix is asked for (a resume asks what the run it
-	continues asked). Best effort: a failure is logged and the run goes on without the counts."""
+	"""``(gated, excluded)``: the findings the selection leaves out, as the form's AI
+	refresh banner reports them (``AiSelection.gated`` and ``.excluded``), taken at admission
+	and kept on the run for the page. Both are zero when no fix is asked for (a resume asks
+	what the run it continues asked). Best effort: a failure is logged and the run goes on
+	without the counts."""
 	if resume_from:
 		include_fixes = bool(frappe.db.get_value(store.RUN, resume_from, "include_fixes"))
 	if not include_fixes or not ai_fix.is_available(section="findings"):

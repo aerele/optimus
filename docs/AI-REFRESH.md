@@ -246,8 +246,8 @@ hold the site mutex while waiting for a session.
 ## Selection, grounding and the Error Log
 
 The run keeps the selection's `gated` and `excluded` counts
-(`AiSelection.gated` and `.excluded`, #71's two Refresh toasts), taken once at
-admission, and progress returns them. A background fix prompt gets the same
+(`AiSelection.gated` and `.excluded`), taken once at admission. Progress returns
+them and the form's AI refresh banner shows each one that is not zero. A background fix prompt gets the same
 grounding as the report analysis: the line profiling hottest-line index and the
 Slow Query index evidence. Both are built once per slice, not once per finding;
 a failure of either is logged once with the session and the slice goes on
