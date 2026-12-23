@@ -1359,21 +1359,6 @@ def _ai_selection(items, ai_fix, *, type_of, gate, cfg=None) -> tuple[list, int,
 	return eligible, gated, excluded
 
 
-def _note_ai_selection(context, gated: int, excluded: int) -> None:
-	"""Analyzer notes for the auto-suggest step's gated and excluded findings. Stored on
-	the session and rendered into the report, so plain prose like the other warnings."""
-	if gated:
-		context.warnings.append(
-			f"AI auto-suggest: {gated} finding(s) were not sent to the AI: the report shows "
-			"Optimus's own advice or a note on each."
-		)
-	if excluded:
-		context.warnings.append(
-			f"AI auto-suggest: {excluded} finding(s) skipped because their type is listed under "
-			"Excluded finding types in Optimus Settings."
-		)
-
-
 def _allow_unsigned_pickles() -> bool:
 	"""Legacy Redis opt-in; signing-capable sites require verification by default."""
 	from optimus.ai_fix import _InterruptGuard

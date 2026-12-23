@@ -361,3 +361,30 @@ manager=true;assert.match(ctx._ai_end_message({end_reason:'breaker'}),/Error Log
 '''
 	out = subprocess.run([node, "-e", script, str(source)], text=True, capture_output=True)
 	assert out.returncode == 0, out.stderr
+
+
+def test_progress_banner_reports_the_findings_the_selection_left_out():
+	"""The run's ``gated`` and ``excluded`` counts reach the user, for automatic and manual runs."""
+	node = shutil.which("node")
+	if not node:
+		pytest.skip("node not installed")
+	source = Path(__file__).resolve().parents[1] / "optimus/doctype/optimus_session/optimus_session.js"
+	script = r'''
+const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
+let banner;
+const ctx={__:(s,args=[])=>s.replace(/\{(\d+)\}/g,(_,n)=>args[n]),
+ frappe:{ui:{form:{on:()=>{}}},utils:{escape_html:String}}};
+vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
+ctx._single_banner=(_frm,_id,_cls,html)=>{banner=html;return null;};
+function text(run){ctx._ai_progress_banner({},{busy:false,run:{state:'complete',...run}});return banner;}
+const gated=/5 finding\(s\) were not sent to the AI\. Where the report shows them/, excluded=/2 finding\(s\) left out: their type is listed under Excluded finding types/;
+for(const scope of ['all','fixes_missing']){
+ const both=text({scope,gated:5,excluded:2});
+ assert.match(both,gated);assert.match(both,excluded);
+}
+assert.match(text({gated:5,excluded:0}),gated);assert.doesNotMatch(banner,/Excluded finding types/);
+assert.match(text({gated:0,excluded:2}),excluded);assert.doesNotMatch(banner,/not sent to the AI/);
+for(const none of [{gated:0,excluded:0},{}])assert.doesNotMatch(text(none),/not sent to the AI|Excluded finding types/);
+'''
+	out = subprocess.run([node, "-e", script, str(source)], text=True, capture_output=True)
+	assert out.returncode == 0, out.stderr
