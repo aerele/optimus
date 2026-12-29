@@ -699,6 +699,7 @@ function render_phase2_button(frm) {
 		_phase2_armed_banner(frm, null);
 		_single_banner(frm, "optimus-phase2-skipped", "form-message", null);
 		_phase2_not_armed_banner(frm, null);
+		_single_banner(frm, "optimus-phase2-retry-hint", "form-message orange", null);
 		return;
 	}
 	_drop_foreign_not_armed_banner(frm);
@@ -764,7 +765,7 @@ function render_phase2_button(frm) {
 
 	// Retrying attaches to live work or queues a bounded new generation.
 	// Analyzing with saved results (pending flag) is only waiting for its report, so Retry would discard them.
-	// The server lists runs with retries left whose captured data still exists.
+	// The server lists the runs a retry can still admit.
 	// Without that list Retry stays offered, and the server rechecks the run.
 	const retryable = frm.doc.__onload && frm.doc.__onload.optimus_phase2_retryable;
 	const unfinished = (frm.doc.phase_2_runs || []).filter(row =>
@@ -772,7 +773,7 @@ function render_phase2_button(frm) {
 	const stuck_runs = unfinished.filter(row => !retryable || retryable.includes(row.run_uuid));
 	const spent = can_act ? unfinished.length - stuck_runs.length : 0;
 	_single_banner(frm, "optimus-phase2-retry-hint", "form-message orange", spent ? frappe.utils.escape_html(
-		__("{0} line profiling run(s) cannot be retried: the captured data is gone or the retry limit is reached. Record a new line-profile pass.", [spent])) : null);
+		__("{0} line profiling run(s) cannot be retried: the captured data is gone, the retry limit is reached, or the session is at its run limit. Record a new line-profile pass, or a new session if it is at the run limit.", [spent])) : null);
 	const clean_form = () => {
 		if (!frm.is_dirty()) return true;
 		frappe.msgprint(__("Save or discard your changes before queueing line profiling analysis."));

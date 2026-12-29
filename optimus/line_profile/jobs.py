@@ -112,15 +112,22 @@ def validate_parent_journal(doc):
 
 
 def retryable_runs(rows) -> list[str]:
-	"""Run uuids a manual retry can still admit: retries left and captured input present."""
+	"""Run uuids a manual retry can still admit: a live analysis to attach to, or retries left,
+	captured input present and, for a Failed run, room under the run limit."""
 	from optimus.line_profile import capture
-	candidates = [row.run_uuid for row in rows or []
-		if row.status in ("Analyzing", "Failed") and row.run_uuid and (row.analyze_attempts or 0) < MAX_ATTEMPTS]
+	from optimus.settings import get_config
+
+	cap = get_config().phase2_max_runs_per_session
+	at_cap = cap > 0 and runs_counted_by_limit(rows) >= cap
+	unfinished = [row for row in rows or [] if row.run_uuid and row.status in ("Analyzing", "Failed")]
+	live = {row.run_uuid for row in unfinished if is_live(row)}
+	candidates = [row.run_uuid for row in unfinished if row.run_uuid not in live
+		and (row.analyze_attempts or 0) < MAX_ATTEMPTS and not (at_cap and row.status == "Failed")]
 	try:
 		kept = capture.runs_with_input(candidates)
 	except Exception:
-		return candidates  # Fail open: the form still loads and the retry endpoint rechecks the input.
-	return [run_uuid for run_uuid in candidates if run_uuid in kept]
+		kept = set(candidates)  # Fail open: the form still loads and the retry endpoint rechecks the input.
+	return [row.run_uuid for row in unfinished if row.run_uuid in live or row.run_uuid in kept]
 
 
 def is_live(row, now=None) -> bool:
