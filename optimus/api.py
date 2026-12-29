@@ -816,20 +816,28 @@ def pill_state(session_uuid: str | None = None, run_uuid: str | None = None) -> 
 	if not all(isinstance(v, str) or v is None for v in (session_uuid, run_uuid)):
 		frappe.throw(_("Invalid session reference"), frappe.ValidationError)
 	active = session.get_active_session_for(user)
-	# A tracked session other than the active one is looked up exactly.
 	if active and (not session_uuid or session_uuid == active):
-		meta = session.get_session_meta(active) or {}
-		return {
-			"phase": "recording",
-			"scope": "session",
-			"session_uuid": active,
-			"docname": meta.get("docname"),
-			"label": meta.get("label"),
-			"started_at": meta.get("started_at"),
-		}
+		return _pill_state_recording(active)
+	# A tracked session other than the active one is looked up exactly while it analyzes or has
+	# ended (the widget then stops it). Anything else yields: a line profiling run cannot record alongside it.
 	if session_uuid:
-		return _pill_state_for(user, session_uuid, run_uuid, active)
+		tracked = _pill_state_for(user, session_uuid, run_uuid, active)
+		if active and tracked.get("phase") not in ("analyzing", "ended"):
+			return _pill_state_recording(active)
+		return tracked
 	return _pill_state_lp_recording(user) or _pill_state_in_flight(user, active)
+
+
+def _pill_state_recording(active: str) -> dict:
+	meta = session.get_session_meta(active) or {}
+	return {
+		"phase": "recording",
+		"scope": "session",
+		"session_uuid": active,
+		"docname": meta.get("docname"),
+		"label": meta.get("label"),
+		"started_at": meta.get("started_at"),
+	}
 
 
 def _pill_state_lp_recording(user: str) -> dict | None:
@@ -2143,12 +2151,8 @@ def start_line_profile_pass(session_uuid: str, picks: str | list, auto_expand: b
 
 	_lock_phase2_for_write(parent_docname)
 	_session_action_gate(session_uuid, action="start_line_profile_pass")
-	from optimus.settings import get_config
 	parent = frappe.get_doc("Optimus Session", parent_docname)
-	cap = get_config().phase2_max_runs_per_session
-	if cap > 0 and len(parent.phase_2_runs or []) >= cap:
-		frappe.throw(_("The line profiling run limit for this session has been reached."),
-			frappe.ValidationError, title=_("Optimus"))
+	_refuse_at_run_cap(parent)
 	resolved = _persist_phase2_capture(parent, parent_docname, session_uuid, run_uuid, user, prepared)
 
 	from optimus.realtime import publish_session_event
@@ -2267,6 +2271,9 @@ def retry_phase2_analyze(run_uuid: str) -> dict:
 	"""
 	ref, _run = _phase2_run_gate(run_uuid, action="retry_phase2_analyze", run_statuses=("Analyzing", "Failed"))
 	from optimus.line_profile import capture as _lp_capture
+	if _run["status"] == "Failed":
+		# A retried Failed run counts toward the limit again, so it needs a free slot.
+		_refuse_at_run_cap(frappe.get_doc("Optimus Session", ref.docname))
 	from optimus.line_profile import jobs as _lp_jobs
 
 	# Before the rate limit, so a refusal costs no budget; a live analysis attaches without input.
@@ -2287,6 +2294,20 @@ def _phase2_input_present(capture, run_uuid: str) -> bool:
 		return True
 
 
+def _refuse_at_run_cap(parent) -> None:
+	from optimus.line_profile.jobs import runs_counted_by_limit
+	from optimus.settings import get_config
+
+	cap = get_config().phase2_max_runs_per_session
+	if cap > 0 and runs_counted_by_limit(parent.phase_2_runs) >= cap:
+		frappe.throw(
+			_(
+				"This session already has {0} line profiling runs, the most allowed. "
+				"Record a new session, or raise Line Profiling: Max Runs per Session in Optimus Settings."
+			).format(cap),
+			frappe.ValidationError, title=_("Optimus"))
+
+
 def _phase2_admission_result(out: dict) -> dict:
 	if out["status"] == "Refused":
 		messages = {
@@ -2296,6 +2317,10 @@ def _phase2_admission_result(out: dict) -> dict:
 			"not_ready": _("Line profiling requires a Ready session. Wait for profiling analysis to finish."),
 			"not_retryable": _("This line profiling run is no longer retryable. Reload the session."),
 			"retry_limit": _("Line profiling retry limit reached. Record a new line-profile pass."),
+			"run_limit": _(
+				"This session is at its line profiling run limit. "
+				"Record a new session, or raise Line Profiling: Max Runs per Session in Optimus Settings."
+			),
 			"permission": _("Session permissions changed. Reload the session before retrying."),
 		}
 		frappe.throw(messages.get(out.get("reason"), _("The line profiling run is unavailable. Reload the session.")),
@@ -2309,7 +2334,7 @@ def retry_phase2_analyzes_batch(run_uuids: str | list) -> dict:
 	``run_uuid``s in a single server round-trip instead of N client calls.
 
 	At most five entries are accepted; duplicate runs are retried once.
-	Each retry uses the single-run per-user limit. A limit refusal stops the
+	Each retry uses the single-run per-user limit. A rate limit refusal stops the
 	batch; other per-run failures are isolated. The response carries a per-run
 	status list plus an aggregate tally."""
 	import json as _json

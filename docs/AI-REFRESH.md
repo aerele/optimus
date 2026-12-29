@@ -246,8 +246,8 @@ hold the site mutex while waiting for a session.
 ## Selection, grounding and the Error Log
 
 The run keeps the selection's `gated` and `excluded` counts
-(`AiSelection.gated` and `.excluded`, #71's two Refresh toasts), taken once at
-admission, and progress returns them. A background fix prompt gets the same
+(`AiSelection.gated` and `.excluded`), taken once at admission. Progress returns
+them and the form's AI refresh banner shows each one that is not zero. A background fix prompt gets the same
 grounding as the report analysis: the line profiling hottest-line index and the
 Slow Query index evidence. Both are built once per slice, not once per finding;
 a failure of either is logged once with the session and the slice goes on
@@ -745,7 +745,8 @@ source lines, 10,000 sample batches and 250,000 sample records. Source files are
 independently limited to 4 MiB. Sample appends use a bounded optimistic transaction
 and a byte counter; overflow, repeated contention or an evicted list becomes an
 explicit incomplete-input failure. New input keys expire after 24 hours and the
-active flag after 10 minutes. Failed analysis can retry only while valid input
+active flag 10 minutes after the last profiled request. The janitor expires any
+run two hours after it started. Failed analysis can retry only while valid input
 remains. Legacy keys may lack TTLs. Replace all workers on deployment: mixed old
 and new sample writers cannot provide complete accounting and need a new pass.
 

@@ -796,6 +796,7 @@ def _arm_phase2(docname: str, context) -> None:
 
 	from optimus.line_profile import capture as _lp_capture
 	from optimus.line_profile import picker as _lp_picker
+	from optimus.line_profile.jobs import runs_counted_by_limit
 	from optimus.settings import get_config
 
 	doc = frappe.get_doc("Optimus Session", docname)
@@ -807,7 +808,7 @@ def _arm_phase2(docname: str, context) -> None:
 	# (Strict-as-unlimited). Pre-v0.13.x the ``or 10`` swallowed 0
 	# and silently re-applied the default cap.
 	cap = int(getattr(get_config(), "phase2_max_runs_per_session", 10))
-	if cap > 0 and len(doc.get("phase_2_runs") or []) >= cap:
+	if cap > 0 and runs_counted_by_limit(doc.get("phase_2_runs")) >= cap:
 		return
 
 	# Redis failure refuses optional arming; atomic start rechecks ownership.
@@ -868,7 +869,7 @@ def _arm_phase2(docname: str, context) -> None:
 	from optimus.line_profile.jobs import _authorized
 	_lock_phase2_for_write(docname)
 	doc = frappe.get_doc("Optimus Session", docname)
-	if cap > 0 and len(doc.get("phase_2_runs") or []) >= cap:
+	if cap > 0 and runs_counted_by_limit(doc.get("phase_2_runs")) >= cap:
 		frappe.db.rollback()
 		return
 	if (getattr(doc, "user", None) != user or getattr(doc, "session_uuid", None) != context.session_uuid
@@ -1365,21 +1366,6 @@ def _ai_selection(items, ai_fix, *, type_of, gate, cfg=None) -> tuple[list, int,
 			continue
 		eligible.append(item)
 	return eligible, gated, excluded
-
-
-def _note_ai_selection(context, gated: int, excluded: int) -> None:
-	"""Analyzer notes for the auto-suggest step's gated and excluded findings. Stored on
-	the session and rendered into the report, so plain prose like the other warnings."""
-	if gated:
-		context.warnings.append(
-			f"AI auto-suggest: {gated} finding(s) were not sent to the AI: the report shows "
-			"Optimus's own advice or a note on each."
-		)
-	if excluded:
-		context.warnings.append(
-			f"AI auto-suggest: {excluded} finding(s) skipped because their type is listed under "
-			"Excluded finding types in Optimus Settings."
-		)
 
 
 def _allow_unsigned_pickles() -> bool:
@@ -3567,7 +3553,7 @@ def _compute_top_severity(findings: list) -> str:
 	severities = {
 		f.severity
 		for f in findings
-		if renderer._has_renderable_callsite(renderer._finding_to_dict(f, file_cache=file_cache))
+		if renderer._survives_callsite_filter(renderer._finding_to_dict(f, file_cache=file_cache))
 	}
 	for level in ("High", "Medium", "Low"):
 		if level in severities:

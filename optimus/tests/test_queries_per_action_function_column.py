@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Optimus contributors
 # For license information, please see license.txt
 
-"""Tests for the Function column in the Queries-per-action table."""
+"""Tests for the function name shown under the callsite in the Queries-per-action table."""
 
 import os
 import re
@@ -73,18 +73,11 @@ def _template() -> str:
 
 
 class TestFunctionCellCss:
-	def test_screen_rule_truncates_without_clipping_underscores(self):
-		m = re.search(r"table\.queries-flat-table td\.fn-cell code\s*\{([^}]*)\}", _template())
-		assert m, "fn-cell rule missing"
-		rule = m.group(1)
-		assert "text-overflow: ellipsis" in rule
-		assert "padding-bottom" in rule  # overflow:hidden would clip "_" descenders
-
-	def test_print_rule_wraps_instead_of_truncating(self):
-		assert re.search(
-			r"@media print \{\s*table\.queries-flat-table td\.fn-cell code \{[^}]*white-space: normal",
-			_template(),
-		)
+	def test_function_wraps_on_its_own_line_under_the_path(self):
+		m = re.search(r"table\.queries-flat-table td\.callsite-cell code\.callsite-fn\s*\{([^}]*)\}", _template())
+		assert m, "callsite-fn rule missing"
+		assert "display: block" in m.group(1)
+		assert "text-overflow" not in m.group(1), "the function name must wrap, not truncate"
 
 
 def _render(calls):
@@ -107,16 +100,18 @@ def _render(calls):
 
 
 class TestRenderedColumn:
-	def test_function_is_its_own_cell_before_callsite(self):
+	def test_function_sits_under_the_callsite_path_with_no_own_column(self):
 		html = _render([_call([_frame("apps/shop/shop/api.py", "get_items", 42)])])
-		assert "<th>Function</th>" in html
-		assert html.index("<th>Function</th>") < html.index("<th>Callsite</th>")
-		assert 'class="small" title="get_items">get_items</code></td>' in html
-		assert "apps/shop/shop/api.py:42" in html
+		assert "<th>Function</th>" not in html.split("Queries per action")[1]
+		cell = re.search(r'<td class="callsite-cell">(.*?)</td>', html, re.S).group(1)
+		assert cell.index("apps/shop/shop/api.py:42") < cell.index("get_items")
+		assert 'class="small callsite-fn" title="get_items">get_items</code>' in cell
 
-	def test_missing_function_shows_dash(self):
-		html = _render([_call(None)])
-		assert '<td class="fn-cell"><span class="muted">&mdash;</span></td>' in html
+	def test_missing_function_shows_only_the_path(self):
+		html = _render([_call([{"filename": "apps/shop/shop/x.py", "lineno": 3}])])
+		cell = re.search(r'<td class="callsite-cell">(.*?)</td>', html, re.S).group(1)
+		assert "apps/shop/shop/x.py:3" in cell
+		assert "callsite-fn" not in cell
 
 	def test_long_name_full_text_and_title_kept(self):
 		name = "very_long_function_name_" * 8

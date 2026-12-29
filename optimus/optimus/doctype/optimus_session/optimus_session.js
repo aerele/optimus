@@ -247,6 +247,8 @@ function _ai_progress_banner(frm, state) {
 			Math.max(run.uncertain || 0, run.blocked_uncertain || 0), run.not_reached || 0, usage.tokens_reported || 0]);
 	if (usage.incomplete_attempts) text += " " + __("Provider usage is incomplete; these counts are not an exact bill.");
 	if (run.failed) text += " " + __("Saved suggestions are kept.") + " " + _ai_error_guidance();
+	if (run.gated) text += " " + __("{0} finding(s) were not sent to the AI. Where the report shows them, it gives Optimus's own advice.", [run.gated]);
+	if (run.excluded) text += " " + __("{0} finding(s) left out: their type is listed under Excluded finding types in Optimus Settings.", [run.excluded]);
 	if (run.render_pending) text += " " + (_can_act(frm)
 		? __("Saved answers still need a report update. Use Regenerate Reports after the refresh stops.")
 		: __("Saved answers still need a report update. Ask the session owner to regenerate the report."));
@@ -651,14 +653,14 @@ function _phase2_skipped_banner(frm) {
 	const row = rows[rows.length - 1];
 	const skips = row ? _phase2_run_skips(row) : [];
 	if (!skips.length) {
-		_single_banner(frm, "optimus-phase2-skipped", "form-message yellow", null);
+		_single_banner(frm, "optimus-phase2-skipped", "form-message", null);
 		return;
 	}
 	const summary = __("Line profiling run {0} could not include {1} function(s).", [
 		frappe.utils.escape_html(String(row.run_uuid).slice(0, 8)),
 		skips.length,
 	]);
-	_single_banner(frm, "optimus-phase2-skipped", "form-message yellow", _phase2_skipped_details(summary, skips), null, {
+	_single_banner(frm, "optimus-phase2-skipped", "form-message", _phase2_skipped_details(summary, skips), null, {
 		role: "status",
 	});
 }
@@ -666,14 +668,14 @@ function _phase2_skipped_banner(frm) {
 // Shown when automatic line profiling started no run at all, so no run row can hold the reasons.
 function _phase2_not_armed_banner(frm, skips) {
 	if (!skips || !skips.length) {
-		_single_banner(frm, "optimus-phase2-notarmed", "form-message yellow", null);
+		_single_banner(frm, "optimus-phase2-notarmed", "form-message", null);
 		return;
 	}
 	const summary = __("No line profiling run was started: none of the {0} hot function(s) could be captured.", [
 		skips.length,
 	]);
 	const $b = _single_banner(
-		frm, "optimus-phase2-notarmed", "form-message yellow", _phase2_skipped_details(summary, skips), null,
+		frm, "optimus-phase2-notarmed", "form-message", _phase2_skipped_details(summary, skips), null,
 		{ role: "status" }
 	);
 	// Tagged with its session, like the analyze banner: Frappe reuses this wrapper across sessions.
@@ -695,7 +697,7 @@ function render_phase2_button(frm) {
 		// Not a Ready session (or unsaved): drop any armed banner left in the
 		// reused form wrapper by a session that was mid-Recording.
 		_phase2_armed_banner(frm, null);
-		_single_banner(frm, "optimus-phase2-skipped", "form-message yellow", null);
+		_single_banner(frm, "optimus-phase2-skipped", "form-message", null);
 		_phase2_not_armed_banner(frm, null);
 		return;
 	}
@@ -717,7 +719,7 @@ function render_phase2_button(frm) {
 	if (recording && !can_act) {
 		_phase2_armed_banner(frm, __("Line profiling is recording on this session. The session owner can stop it."));
 	} else if (recording) {
-		var stop_btn = frm.add_custom_button(
+		frm.add_custom_button(
 			__("Stop Line Profiling Run"),
 			function () {
 				frappe.call({
@@ -738,10 +740,6 @@ function render_phase2_button(frm) {
 			},
 			__("Line Profiling")
 		);
-		// Visually emphasize the stop action while a run is live.
-		try {
-			stop_btn.removeClass("btn-default").addClass("btn-warning");
-		} catch (e) { /* noop */ }
 
 		// v0.7.x: a Recording pass does nothing until the flow re-executes and
 		// the pass is stopped. Auto-arm (and the picker) leave users staring at
@@ -1383,6 +1381,17 @@ function render_status_indicator(frm) {
 		Ready: "blue",
 		Failed: "red",
 	};
+	// A Ready session whose line profiling run is still going shows that, so the
+	// header agrees with the run row and the floating pill.
+	const live_run = status === "Ready"
+		&& (frm.doc.phase_2_runs || []).find((run) => run.status === "Recording" || run.status === "Analyzing");
+	if (live_run) {
+		frm.page.set_indicator(
+			live_run.status === "Recording" ? __("Line profile recording") : __("Line profile analyzing"),
+			"gray"
+		);
+		return;
+	}
 	frm.page.set_indicator(status, colors[status] || "gray");
 }
 
