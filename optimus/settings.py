@@ -608,9 +608,10 @@ def conf_int(key: str, default: int) -> int:
 	import frappe
 
 	try:
-		return int(frappe.conf.get(key) or 0) or default
-	except (TypeError, ValueError, AttributeError):
+		value = int(frappe.conf.get(key) or 0)
+	except (TypeError, ValueError, OverflowError, AttributeError):
 		return default
+	return value if value > 0 else default
 
 
 _UNREAD_ROW = object()
