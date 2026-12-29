@@ -804,7 +804,7 @@ def check_code(blocks: list[Block], source_lines: list[str]) -> list[Violation]:
 			):
 				out.append(_v("untranslated", _dotted(n.func)))
 	# Permission downgrade: a permission-bearing call in `-` lines with none after.
-	for after, minus in _code_units(blocks, source_lines):
+	for after, minus, block in _code_units(blocks, source_lines, with_block=True):
 		after_code = [_strip_comment(_norm(c)) for c, _ in after]
 		removed = [_strip_comment(line) for line in minus]
 		after_text = " ".join(after_code)
@@ -812,8 +812,9 @@ def check_code(blocks: list[Block], source_lines: list[str]) -> list[Violation]:
 			if any(p in line for line in removed) and p not in after_text:
 				out.append(_v("permission-downgrade", p.rstrip("(")))
 		# A removed check counts as kept only if the same check, with the same arguments, survives.
-		kept = {check for line in after_code for check in _check_calls(line)}
-		for method, _args in sorted({check for line in removed for check in _check_calls(line)} - kept):
+		# ``minus`` is an unordered set, so a call that spans lines is read from the ordered rows.
+		before = [_strip_comment(_norm(c)) for t, c in diff_rows(block) if t != "+"] if minus else []
+		for method, _args in sorted(_check_calls(" ".join(before)) - _check_calls(after_text)):
 			out.append(_v("permission-downgrade", method))
 	return out
 
@@ -838,17 +839,17 @@ def _strip_comment(line: str) -> str:
 	return line
 
 
-def _check_calls(line: str) -> set[tuple[str, str]]:
-	"""(method, normalised arguments) for each permission check call on a line."""
+def _check_calls(code: str) -> set[tuple[str, str]]:
+	"""(method, normalised arguments) for each permission check call in ``code``."""
 	out = set()
-	for m in _CHECK_CALL.finditer(line):
-		depth, end = 1, len(line)
-		for i in range(m.end(), len(line)):
-			depth += {"(": 1, ")": -1}.get(line[i], 0)
+	for m in _CHECK_CALL.finditer(code):
+		depth, end = 1, len(code)
+		for i in range(m.end(), len(code)):
+			depth += {"(": 1, ")": -1}.get(code[i], 0)
 			if depth == 0:
 				end = i
 				break
-		args = "".join(line[m.end():end].split()).replace('"', "'").rstrip(",")
+		args = "".join(code[m.end():end].split()).replace('"', "'").rstrip(",")
 		out.add((m.group(1), args))
 	return out
 
