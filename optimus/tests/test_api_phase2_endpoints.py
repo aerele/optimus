@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from optimus import api
-from optimus.line_profile.jobs import runs_counted_by_limit
+from optimus.line_profile.jobs import MAX_ATTEMPTS, runs_counted_by_limit
 from optimus.tests.gate_fakes import (
 	DOCNAME,
 	OWNER,
@@ -61,7 +61,7 @@ def _env(monkeypatch, *, user=OWNER, roles=("Optimus User",), perms=None, run_st
 		seen.queued.append((docname, session_uuid, run_uuid, requested_by, kw))
 		return {"run_uuid": run_uuid, "session_uuid": session_uuid, "status": "Analyzing", "ran_inline": False, "reason": None}
 	install_module(monkeypatch, "optimus.line_profile.jobs", SimpleNamespace(request=request, is_live=lambda row: False,
-		runs_counted_by_limit=runs_counted_by_limit,
+		MAX_ATTEMPTS=MAX_ATTEMPTS, runs_counted_by_limit=runs_counted_by_limit,
 		capture_creation=lambda *args: nullcontext()))
 	scheduler = types.ModuleType("frappe.utils.scheduler")
 	scheduler.is_scheduler_disabled = lambda: False
@@ -168,7 +168,7 @@ def test_batch_isolates_a_foreign_run(monkeypatch):
 		queued.append(run_uuid)
 		return {"run_uuid": run_uuid, "session_uuid": session_uuid, "status": "Analyzing", "ran_inline": False}
 	install_module(monkeypatch, "optimus.line_profile.jobs", SimpleNamespace(request=request, is_live=lambda row: False,
-		runs_counted_by_limit=runs_counted_by_limit))
+		MAX_ATTEMPTS=MAX_ATTEMPTS, runs_counted_by_limit=runs_counted_by_limit))
 	install_module(monkeypatch, "optimus.line_profile.capture", SimpleNamespace(runs_with_input=lambda runs: set(runs)))
 	out = api.retry_phase2_analyzes_batch(run_uuids='["run-1", "run-2"]')
 	assert queued == ["run-1"] and not analyzed
@@ -223,6 +223,20 @@ def test_a_refused_retry_uses_no_rate_limit_budget(monkeypatch):
 	with pytest.raises(FakeValidationError, match="captured data is gone"):
 		api.retry_phase2_analyze(run_uuid="run-1")
 	assert charged == []
+
+
+def test_a_retry_over_the_attempts_limit_uses_no_rate_limit_budget(monkeypatch):
+	_, _, seen = _env(monkeypatch, run_status="Failed")
+	real = api.frappe.db.get_value
+	def get_value(doctype, filters=None, fieldname="name", as_dict=False, **kw):
+		row = real(doctype, filters, fieldname, as_dict, **kw)
+		return {**row, "analyze_attempts": MAX_ATTEMPTS} if "analyze_attempts" in fieldname else row
+	monkeypatch.setattr(api.frappe.db, "get_value", get_value)
+	charged = []
+	monkeypatch.setattr(api.ratelimit, "enforce_user_rate_limit", lambda action, **kw: charged.append(action))
+	with pytest.raises(FakeValidationError, match="retry limit reached"):
+		api.retry_phase2_analyze(run_uuid="run-1")
+	assert charged == [] and not seen.queued
 
 
 def test_retry_goes_ahead_when_redis_cannot_say(monkeypatch):

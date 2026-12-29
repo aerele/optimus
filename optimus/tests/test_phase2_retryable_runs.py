@@ -2,11 +2,25 @@
 
 import types
 
+import pytest
+
 from optimus.line_profile import capture, jobs
 
 
-def _row(run_uuid, status="Failed", attempts=0):
-	return types.SimpleNamespace(run_uuid=run_uuid, status=status, analyze_attempts=attempts)
+class _Row(types.SimpleNamespace):
+	def get(self, key, default=None):
+		return getattr(self, key, default)
+
+
+def _row(run_uuid, status="Failed", attempts=0, **fields):
+	return _Row(run_uuid=run_uuid, status=status, analyze_attempts=attempts, **fields)
+
+
+@pytest.fixture(autouse=True)
+def run_cap(monkeypatch):
+	config = types.SimpleNamespace(phase2_max_runs_per_session=0)
+	monkeypatch.setattr("optimus.settings.get_config", lambda: config)
+	return config
 
 
 def test_runs_with_no_retries_left_or_no_input_are_not_retryable(monkeypatch):
@@ -17,6 +31,22 @@ def test_runs_with_no_retries_left_or_no_input_are_not_retryable(monkeypatch):
 	]
 	assert jobs.retryable_runs(rows) == ["ok", "busy", "none"]
 	assert jobs.retryable_runs(None) == []
+
+
+def test_a_session_at_the_run_limit_offers_no_retry_of_failed_runs(monkeypatch, run_cap):
+	"""The endpoint refuses these through the same count, so the form must not offer them."""
+	monkeypatch.setattr(capture, "runs_with_input", lambda runs: set(runs))
+	rows = [_row("failed"), _row("stuck", "Analyzing"), _row("done", "Ready")]
+	run_cap.phase2_max_runs_per_session = 2
+	assert jobs.retryable_runs(rows) == ["stuck"], "an Analyzing run already holds its slot"
+	run_cap.phase2_max_runs_per_session = 3
+	assert jobs.retryable_runs(rows) == ["failed", "stuck"]
+
+
+def test_a_live_run_on_its_last_attempt_is_not_reported_as_spent(monkeypatch):
+	monkeypatch.setattr(capture, "runs_with_input", lambda runs: set())
+	live = _row("live", "Analyzing", jobs.MAX_ATTEMPTS, analyze_generation="g", analyze_lease_until=jobs._now() + 600)
+	assert jobs.retryable_runs([live]) == ["live"]
 
 
 def test_redis_failure_keeps_retry_offered(monkeypatch):

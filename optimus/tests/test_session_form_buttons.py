@@ -38,6 +38,17 @@ for (const [status, runs] of [["Ready", [{run_uuid: "run-a", status: "Failed"}, 
     out[`${status}:${runs.map((r) => r.status).join(",")}:${name}`] = {labels, banner: banner || null, hint: hint || null};
   }
 }
+// Frappe reuses the form wrapper: a note left by a Ready session must go when another session opens.
+const open = (status, name) => ctx.render_phase2_button({is_new: () => name === "new", is_dirty: () => false,
+  doc: {session_uuid: name, status, phase_2_runs: [{run_uuid: "run-x", status: "Failed"}], __onload: onloads.spent},
+  add_custom_button: () => ({removeClass: () => ({addClass: () => {}})})});
+out.reused = {};
+for (const [status, name] of [["Recording", "other"], ["Failed", "other"], ["Ready", "new"]]) {
+  open("Ready", "first");
+  const before = hint;
+  open(status, name);
+  out.reused[`${status}:${name}`] = {before, after: hint};
+}
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -60,6 +71,7 @@ def _session_actions(labels):
 
 def test_viewer_without_can_act_gets_no_session_actions():
 	out = _render()
+	out.pop("reused")
 	for key, rendered in out.items():
 		if key.rsplit(":", 1)[1] in VIEWERS:
 			assert _session_actions(rendered["labels"]) == set(), key
@@ -93,10 +105,16 @@ def test_owner_gets_no_retry_for_runs_the_server_cannot_retry():
 def test_owner_is_told_why_spent_runs_have_no_retry():
 	out = _render()
 	assert out["Ready:Failed,Failed:spent"]["hint"] == (
-		"2 line profiling run(s) cannot be retried: the captured data is gone or the retry limit is reached. Record a new line-profile pass."
+		"2 line profiling run(s) cannot be retried: the captured data is gone, the retry limit is reached, "
+		"or the session is at its run limit. Record a new line-profile pass, or a new session if it is at the run limit."
 	)
 	assert out["Ready:Failed,Failed:allowed"]["hint"] is None
 	assert out["Ready:Failed,Failed:refused"]["hint"] is None
+
+
+def test_the_retry_note_is_cleared_when_another_session_opens():
+	for key, seen in _render()["reused"].items():
+		assert seen["before"] and seen["after"] is None, key
 
 
 def test_retry_stays_offered_when_the_server_sent_no_retryable_list():
