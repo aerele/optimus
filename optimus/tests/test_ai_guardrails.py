@@ -769,3 +769,28 @@ def test_a_weakened_or_commented_out_check_is_a_downgrade(after):
 ])
 def test_a_kept_check_is_not_a_downgrade(src, after):
 	assert "permission-downgrade" not in codes(_diff(src, after), src)
+
+
+_ONE_LINE_CHECK = ['frappe.has_permission("Item", "write", throw=True)']
+_WRAPPED_CHECK = ["frappe.has_permission(", '    "Item",', '    "write",', "    throw=True,", ")"]
+
+
+@pytest.mark.parametrize("src, after", [
+	(_ONE_LINE_CHECK, _WRAPPED_CHECK),
+	(_WRAPPED_CHECK, _ONE_LINE_CHECK),
+], ids=["wrapped", "joined"])
+def test_a_rewrapped_check_is_not_a_downgrade(src, after):
+	assert "permission-downgrade" not in codes(_diff(src, after), src)
+
+
+@pytest.mark.parametrize("src, after", [
+	(_ONE_LINE_CHECK, [line.replace("write", "read") for line in _WRAPPED_CHECK]),
+	(_WRAPPED_CHECK, ['frappe.has_permission("Item", "write")']),
+], ids=["wrapped and weakened", "joined without throw"])
+def test_a_rewrapped_and_weakened_check_is_a_downgrade(src, after):
+	assert "permission-downgrade" in codes(_diff(src, after), src)
+
+
+def test_a_check_weakened_inside_a_wrapped_call_is_a_downgrade():
+	diff = '```diff\n frappe.has_permission(\n     "Item",\n-    "write",\n+    "read",\n     throw=True,\n )\n```'
+	assert "permission-downgrade" in codes(H.format(diff), _WRAPPED_CHECK)
