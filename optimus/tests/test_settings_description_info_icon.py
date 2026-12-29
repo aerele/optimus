@@ -11,7 +11,7 @@ LAYOUT = {"Section Break", "Column Break", "Tab Break", "HTML", "Heading", "Butt
 
 def _fields(doctype):
 	path = DOCTYPES / doctype / f"{doctype}.json"
-	return json.loads(path.read_text())["fields"]
+	return json.loads(path.read_text())["fields"]  # test-lint: repo-read-ok Frappe loads this doctype JSON
 
 
 @pytest.mark.parametrize("doctype", ["optimus_settings", "optimus_tracked_app"])
@@ -65,6 +65,7 @@ def test_preset_description_says_it_updates_the_other_fields():
 
 
 def test_field_order_matches_the_fields():
+	# test-lint: repo-read-ok Frappe loads this doctype JSON
 	doc = json.loads((DOCTYPES / "optimus_settings" / "optimus_settings.json").read_text())
 	assert set(doc["field_order"]) == {f["fieldname"] for f in doc["fields"]}
 	assert len(doc["field_order"]) == len(set(doc["field_order"]))
