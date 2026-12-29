@@ -38,9 +38,10 @@ import io
 import re
 import textwrap
 import tokenize
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from optimus import ai_prompts, ai_responses
 from optimus.analyzers.base import FRAPPE_METADATA_COLUMNS
@@ -811,15 +812,15 @@ def check_code(blocks: list[Block], source_lines: list[str]) -> list[Violation]:
 		for p in _PERM_CALLS:
 			if any(p in line for line in removed) and p not in after_text:
 				out.append(_v("permission-downgrade", p.rstrip("(")))
-		# A removed check counts as kept only if the same check, with the same arguments, survives.
-		# ``minus`` is an unordered set, so a call that spans lines is read from the ordered rows.
-		before = [_strip_comment(_norm(c)) for t, c in diff_rows(block) if t != "+"] if minus else []
-		for method, _args in sorted(_check_calls(" ".join(before)) - _check_calls(after_text)):
-			out.append(_v("permission-downgrade", method))
+		# Each removed check needs its own surviving check with the same arguments.
+		if minus:
+			before, kept = _hunk_checks(block, "+"), _hunk_checks(block, "-")
+			for method, _args in sorted(before - kept):
+				out.append(_v("permission-downgrade", method))
 	return out
 
 
-_CHECK_CALL = re.compile(r"\b(has_permission|check_permission)\(")
+_CHECK_TOKEN = re.compile(r"\b(has_permission|check_permission)\(|[()]")
 
 
 def _strip_comment(line: str) -> str:
@@ -839,19 +840,40 @@ def _strip_comment(line: str) -> str:
 	return line
 
 
-def _check_calls(code: str) -> set[tuple[str, str]]:
-	"""(method, normalised arguments) for each permission check call in ``code``."""
-	out = set()
-	for m in _CHECK_CALL.finditer(code):
-		depth, end = 1, len(code)
-		for i in range(m.end(), len(code)):
-			depth += {"(": 1, ")": -1}.get(code[i], 0)
-			if depth == 0:
-				end = i
-				break
-		args = "".join(code[m.end():end].split()).replace('"', "'").rstrip(",")
-		out.add((m.group(1), args))
+def _hunk_checks(block: Block, skip: str) -> Counter:
+	"""Permission checks on one side of a diff. ``skip`` is the tag of the other side."""
+	hunks = [[]]
+	for line in block.lines:
+		if line.startswith("@@"):
+			hunks.append([])
+		else:
+			hunks[-1].append(line)
+	out = Counter()
+	for lines in hunks:
+		rows = diff_rows(replace(block, lines=lines))
+		out += _check_calls(" ".join(_strip_comment(_norm(c)) for tag, c in rows if tag != skip))
 	return out
+
+
+def _check_calls(code: str) -> Counter:
+	"""Count of each (method, normalised arguments) permission check call in ``code``."""
+	calls, opened = [], []
+	for m in _CHECK_TOKEN.finditer(code):
+		if m.group() != ")":
+			opened.append((m.group(1), m.end()))
+		elif opened:
+			method, start = opened.pop()
+			if method:
+				calls.append((method, start, m.start()))
+	# A call cut off by the end of the hunk runs up to the next cut-off call.
+	end = len(code)
+	for method, start in reversed(opened):
+		if method:
+			calls.append((method, start, end))
+			end = start
+	return Counter(
+		(method, "".join(code[start:stop].split()).replace('"', "'").rstrip(",")) for method, start, stop in calls
+	)
 
 
 # --------------------------------------------------------------- index advice
