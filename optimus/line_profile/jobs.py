@@ -45,6 +45,21 @@ _RESULT_SAVE = ContextVar("optimus_phase2_result_save", default=False)
 _CAPTURE_CREATION = ContextVar("optimus_phase2_capture_creation", default=None)
 
 
+def runs_counted_by_limit(rows) -> int:
+	"""Runs that use up phase2_max_runs_per_session; Failed runs hold no results."""
+	return sum(1 for row in rows or []
+		if (row.get("status") if isinstance(row, dict) else getattr(row, "status", None)) != "Failed")
+
+
+def _at_run_cap(docname) -> bool:
+	"""Rechecked under the parent lock: a retried Failed run counts again, so it needs a free slot."""
+	from optimus.settings import get_config
+
+	cap = get_config().phase2_max_runs_per_session
+	rows = frappe.db.get_values(TABLE, {"parent": docname}, ["status"], as_dict=True)
+	return cap > 0 and runs_counted_by_limit(rows) >= cap
+
+
 @contextmanager
 def capture_creation(parent, run_uuid, user):
 	"""Allow only the new capture row admitted by the server under its lock."""
@@ -94,6 +109,31 @@ def validate_parent_journal(doc):
 		_validate_journal_row(row, before)
 	if any(any(row.get(key) for key in JOURNAL_FIELDS) for row in previous.values()):
 		raise frappe.ValidationError(_("Line profiling analysis state is managed by the server."))
+
+
+def retryable_runs(rows) -> list[str]:
+	"""Run uuids a manual retry can still admit: a live analysis to attach to, or retries left,
+	captured input present and, for a Failed run, room under the run limit."""
+	from optimus.line_profile import capture
+	from optimus.settings import get_config
+
+	cap = get_config().phase2_max_runs_per_session
+	at_cap = cap > 0 and runs_counted_by_limit(rows) >= cap
+	unfinished = [row for row in rows or [] if row.run_uuid and row.status in ("Analyzing", "Failed")]
+	live = {row.run_uuid for row in unfinished if is_live(row)}
+	candidates = [row.run_uuid for row in unfinished if row.run_uuid not in live
+		and (row.analyze_attempts or 0) < MAX_ATTEMPTS and not (at_cap and row.status == "Failed")]
+	try:
+		kept = capture.runs_with_input(candidates)
+	except Exception:
+		kept = set(candidates)  # Fail open: the form still loads and the retry endpoint rechecks the input.
+	return [row.run_uuid for row in unfinished if row.run_uuid in live or row.run_uuid in kept]
+
+
+def is_live(row, now=None) -> bool:
+	"""An Analyzing run whose generation still holds its lease; a retry attaches to it."""
+	return bool(row and row.get("status") == "Analyzing" and row.get("analyze_generation")
+		and (row.get("analyze_lease_until") or 0) > (_now() if now is None else now))
 
 
 class MissingInput(ValueError):
@@ -222,13 +262,15 @@ def _admit(docname, session_uuid, run_uuid, requested_by, *, generation, now, fr
 		return {"status": "refused", "reason": "not_found"}
 	if not _authorized(parent, requested_by):
 		return {"status": "refused", "reason": "permission"}
-	if row["status"] == "Analyzing" and row.get("analyze_generation") and (row.get("analyze_lease_until") or 0) > now:
+	if is_live(row, now):
 		return {"status": "already_running", "run": row}
 	if row["status"] not in ({"Recording"} if from_recording else {"Analyzing", "Failed"}):
 		return {"status": "refused", "reason": "not_retryable"}
 	attempts = row.get("analyze_attempts") or 0
 	if type(attempts) is not int or not 0 <= attempts < MAX_ATTEMPTS:
 		return {"status": "refused", "reason": "retry_limit"}
+	if row["status"] == "Failed" and not from_recording and _at_run_cap(docname):
+		return {"status": "refused", "reason": "run_limit"}
 	if workers is not True:
 		if row["status"] != "Failed":
 			message = ("Line profiling needs a worker listening on the long queue. Start a worker and retry analysis while the captured input is available."

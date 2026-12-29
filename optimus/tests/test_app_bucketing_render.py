@@ -4,6 +4,7 @@
 """End-to-end render tests for per-app sub-grouping in the report."""
 
 import json
+import re
 import types
 
 
@@ -143,7 +144,8 @@ def test_singular_finding_header_uses_singular():
 	html = renderer.render(doc, recordings=[])
 
 	# Cosmetic: "1 finding" not "1 findings".
-	assert "1 finding " in html or "1 finding&middot;" in html or "1 finding\n" in html
+	# One bucket header per app, each singular.
+	assert len(re.findall(r"&middot; 1 finding\s", html)) == 2
 	assert "1 findings" not in html
 
 
@@ -423,5 +425,8 @@ class TestIgnoredAppsFilter:
 		           return_value=("frappe", "erpnext")):
 			html = renderer.render(doc, recordings=[])
 		# Only "M" survives; the Issues-found stat card's value is "1".
-		assert ">1 high<" in html or "1 high" in html
+		assert re.search(
+			r'Issues found</div>\s*<div class="kpi-value[^"]*">1</div>\s*<div class="kpi-sub">1 high</div>',
+			html,
+		)
 		assert "3 high" not in html

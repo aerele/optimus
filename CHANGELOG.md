@@ -20,6 +20,22 @@ versions may contain breaking changes see migration notes below).
 - A recording cap in site config that is negative, zero or not a number now falls back to the default instead of dropping every recording or refusing every inline analysis.
 - Text that looks like JSON but is cut off or malformed is now also checked against Sensitive Form / Header Keys in any case.
 
+## [0.12.196] - 2026-12-29
+
+### Fixed
+
+- The Optimus Session form no longer offers Retry Line Profiling Analyze on runs that cannot be retried: runs that have used all four attempts, runs whose captured data is gone (a recording that expired and was cleaned up), and failed runs in a session that is at Line Profiling: Max Runs per Session. Before, every click on them was refused or failed again. The form says how many runs cannot be retried and why, and the note goes away when you open another session.
+- A direct retry of a run whose captured data is gone, or that has no attempts left, is now refused with a message to record a new pass, and the refusal no longer uses up the retry rate limit. A run still being analyzed attaches to that analysis as before. If the check cannot reach Redis, the form still loads and keeps offering Retry, and the server checks again when you click.
+
+## [0.12.195] - 2026-12-29
+
+### Fixed
+
+- Failed line profiling runs no longer count toward Line Profiling: Max Runs per Session, for manual runs and for auto-arm. Before, a few failed or expired runs could lock line profiling on a session for good, since runs cannot be deleted. A retried failed run counts again, so Retry on a failed run is refused while the session is at the limit.
+- Failed runs stay on the session and have no limit of their own. This is a deliberate choice: a second limit on them would bring the permanent lock back, and starting a run is already limited to 10 a minute per user.
+- The Max Runs per Session description and the README now say that failed runs do not count.
+- The refusal message now gives the limit and says how to continue: record a new session, or raise the limit in Optimus Settings.
+
 ## [0.12.194] - 2026-12-22
 
 ### Fixed
