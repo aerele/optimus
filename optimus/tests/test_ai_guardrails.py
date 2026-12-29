@@ -794,3 +794,32 @@ def test_a_rewrapped_and_weakened_check_is_a_downgrade(src, after):
 def test_a_check_weakened_inside_a_wrapped_call_is_a_downgrade():
 	diff = '```diff\n frappe.has_permission(\n     "Item",\n-    "write",\n+    "read",\n     throw=True,\n )\n```'
 	assert "permission-downgrade" in codes(H.format(diff), _WRAPPED_CHECK)
+
+
+@pytest.mark.parametrize("parent", [
+	[" parent.check_permission(", '     "write"', " )"],
+	[' parent.check_permission("write")'],
+], ids=["wrapped", "one line"])
+def test_a_removed_check_is_not_hidden_by_another_with_the_same_arguments(parent):
+	rows = [*parent, " for d in rows:", '     doc = frappe.get_doc("ToDo", d)', '-    doc.check_permission("write")', "     doc.save()"]
+	src = [row[1:] for row in rows]
+	assert "permission-downgrade" in codes(H.format("```diff\n" + "\n".join(rows) + "\n```"), src)
+
+
+@pytest.mark.parametrize("rows", [
+	["@@ -1,2 +1,2 @@", " x = 1", " frappe.has_permission(", "@@ -20,2 +20,2 @@", "-y = 1", "+y = 2", " z = 3"],
+	["@@ -1,2 +1,1 @@", "-doc.check_permission('write')", " x = 1", "@@ -20,1 +19,2 @@", "+doc.check_permission('write')", " z = 3"],
+], ids=["cut-off call before another hunk", "check moved to another hunk"])
+def test_checks_are_read_per_hunk_and_counted_across_hunks(rows):
+	src = [row[1:] for row in rows if row[0] in " -"]
+	assert "permission-downgrade" not in codes(H.format("```diff\n" + "\n".join(rows) + "\n```"), src)
+
+
+def test_a_check_weakened_in_a_cut_off_call_is_a_downgrade():
+	diff = '```diff\n frappe.has_permission(\n-    "write",\n+    "read",\n frappe.has_permission(\n```'
+	assert "permission-downgrade" in codes(H.format(diff), ["frappe.has_permission(", '    "write",'])
+
+
+@pytest.mark.parametrize("tail", ["", ")"], ids=["cut off", "closed"])
+def test_many_nested_check_calls_are_all_counted(tail):
+	assert sum(G._check_calls("has_permission(" * 4000 + tail * 4000).values()) == 4000
