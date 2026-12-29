@@ -357,3 +357,14 @@ class TestOptFloatCoercion:
 	def test_numeric_values_coerce_to_float(self):
 		assert settings._opt_float("500") == 500.0
 		assert settings._opt_float(1000.0) == 1000.0
+
+
+@pytest.mark.parametrize("value,expected", [
+	(500, 500), ("500", 500), (None, 50), ("", 50), ("abc", 50), ("5.5", 50),
+	(0, 50), ("0", 50), (-3, 50), ("-3", 50), (float("inf"), 50), (float("nan"), 50),
+])
+def test_conf_int_reads_positive_ints_and_defaults_the_rest(monkeypatch, value, expected):
+	import frappe
+
+	monkeypatch.setattr(frappe, "conf", {"some_cap": value}, raising=False)
+	assert settings.conf_int("some_cap", 50) == expected

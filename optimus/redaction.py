@@ -63,7 +63,7 @@ def is_sensitive_key(key, *, extra: tuple[str, ...] = ()) -> bool:
 	"""
 	if not isinstance(key, str) or not key:
 		return False
-	extra = tuple(extra or ())
+	extra = tuple(p.lower() for p in extra or () if isinstance(p, str))
 	if len(key) > _IDENTIFIER_MAX:
 		return _substring_hit(key.lower(), extra)
 	return _sensitive_name(key, extra)
@@ -387,7 +387,7 @@ def _unreadable_json(text: str, extra_keys: tuple[str, ...], walk: _Walk) -> str
 	found whatever the text opens with; the plain substring check is for text that opens like JSON,
 	so prose such as ``[INFO] token refreshed`` stays."""
 	lower = text.lower()
-	extra = tuple(p for p in extra_keys or () if p)
+	extra = tuple(p.lower() for p in extra_keys or () if isinstance(p, str) and p)
 	if (_JSON_OPENING.match(text) and any(p in lower for p in DEFAULT_SENSITIVE_KEYS + extra)) or any(
 		is_sensitive_key(pair.group(1)[1:-1], extra=extra) for pair in _JSON_PAIR.finditer(text)
 	):

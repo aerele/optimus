@@ -508,10 +508,16 @@ class TestStopAfterTheIdleExpiry:
 
 
 class TestEnqueueAnalyzeInlineCap:
+	@pytest.mark.parametrize(
+		"conf",
+		[{}, {"optimus_inline_analyze_limit": "50"}],
+		ids=["default", "string from set-config"],
+	)
 	def test_oversized_session_is_marked_failed_with_retry_guidance_and_not_analyzed(
-		self, env, monkeypatch
+		self, env, monkeypatch, conf
 	):
 		_scheduler(monkeypatch, disabled=True)
+		monkeypatch.setattr(api.frappe, "conf", conf, raising=False)
 		env.store.recordings = 51
 		_row(env, status="Stopping")
 
@@ -524,11 +530,12 @@ class TestEnqueueAnalyzeInlineCap:
 		assert "51" in warning and "50" in warning and "enable-scheduler" in warning
 		assert env.enqueued == []
 
-	def test_site_config_can_raise_the_inline_cap(self, env, monkeypatch):
+	@pytest.mark.parametrize("limit", [100, "100"], ids=["int", "string from set-config"])
+	def test_site_config_can_raise_the_inline_cap(self, env, monkeypatch, limit):
 		frappe = api.frappe
 
 		_scheduler(monkeypatch, disabled=True)
-		monkeypatch.setattr(frappe, "conf", {"optimus_inline_analyze_limit": 100}, raising=False)
+		monkeypatch.setattr(frappe, "conf", {"optimus_inline_analyze_limit": limit}, raising=False)
 		env.store.recordings = 51
 
 		assert api._enqueue_analyze("u1", docname="OPT-1") is True
