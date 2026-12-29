@@ -45,6 +45,11 @@ class TestIsSensitiveKey:
 		assert redaction.is_sensitive_key("x" * 200 + "TenantRef", extra=("TENANTREF",))
 		assert redaction.redact_sensitive({"X-Customer-Id": "CUST-42"}, extra_keys=("X-Customer-Id",)) != {"X-Customer-Id": "CUST-42"}
 
+	def test_extra_keys_match_in_any_case_in_cut_off_json(self):
+		text = '{"a": 1, TenantRef: abc'
+		assert redaction.redact_string_value(text, ("TenantRef",)) == redaction.UNREADABLE_JSON
+		assert redaction.redact_string_value(text, ("OtherRef",)) == text
+
 	def test_benign_keys_pass_through(self):
 		# Note: substring match means "csrf_disabled_flag" WOULD match
 		# ("csrf" substring); the only safe benign keys are those whose
