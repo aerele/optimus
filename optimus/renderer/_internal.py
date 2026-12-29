@@ -359,10 +359,34 @@ def _sanitize_report_html(value):
 
 
 def _has_renderable_callsite(f: dict) -> bool:
-	"""True when the finding has a callsite file; the report drops the rest."""
+	"""True when the finding has a callsite file (a filename in its callsite).
+
+	Reports only whether a source anchor exists, not whether the finding is
+	dropped: the keep/drop decision lives in ``_survives_callsite_filter``,
+	which keeps inherently-anchorless observational findings.
+	"""
 	detail = f.get("technical_detail") or {}
 	callsite = detail.get("callsite") or {}
 	return bool((callsite.get("filename") or "").strip())
+
+
+def _survives_callsite_filter(f: dict) -> bool:
+	"""Whether a finding survives the render-time callsite cull.
+
+	Kept when it has a renderable callsite, OR it is an observational
+	(non-actionable) finding type that is inherently anchorless and belongs in
+	the Observations section (Memory Pressure, Repeated Hot Frame and the other
+	observation-only types). Actionable findings still require an anchor: an
+	un-anchored actionable finding is the "Other (no callsite)" noise the user
+	opted to suppress in v0.7.x, so it is still dropped.
+
+	This is the single source of truth for the callsite cull, shared by the
+	render filter and ``_compute_top_severity`` so the report and the session's
+	stored Top Severity can't drift on the callsite decision. Two unrelated
+	drops applied separately in ``render`` (the "Function Not Invoked" filter
+	and the ignored-apps filter) are not mirrored here.
+	"""
+	return _has_renderable_callsite(f) or f.get("finding_type") not in _ACTIONABLE_FINDING_TYPES
 
 
 def _own_excluded_of(recording: dict) -> int:
@@ -486,15 +510,16 @@ def render(
 	# representative one (the hottest user-app frame that ran the offending
 	# query) from the recordings so their smoking-gun block can render too.
 	_attach_representative_callsites(all_findings, recordings or [], file_cache=_finding_file_cache)
-	# v0.7.x: drop findings whose callsite has no file:line. They have
-	# no actionable anchor for the reader pre-v0.7 they bucketed as
-	# "Other (no callsite)" and the user explicitly opted to suppress
-	# that bucket. Filtered AFTER ``_attach_representative_callsites``
-	# so SQL red-flag findings that DID get a representative callsite
-	# survive. The filter is global these findings also disappear
-	# from the Executive Summary, severity counts and observations
-	# so there's no phantom-row inconsistency between sections.
-	all_findings = [f for f in all_findings if _has_renderable_callsite(f)]
+	# Drop ACTIONABLE findings whose callsite has no file:line: they have no
+	# anchor for the reader pre-v0.7 they bucketed as "Other (no callsite)" and
+	# the user opted to suppress that noise. Filtered AFTER
+	# ``_attach_representative_callsites`` so SQL red-flag findings that DID get
+	# a representative callsite survive. OBSERVATIONAL types (Memory Pressure,
+	# Repeated Hot Frame and the other observation-only types) are inherently
+	# anchorless and are KEPT here so they reach the Observations section. The
+	# "Issues found" total, severity counts, Summary and observations all derive
+	# from this same ``all_findings`` so the sections stay mutually consistent.
+	all_findings = [f for f in all_findings if _survives_callsite_filter(f)]
 	# v0.7.x: "X was picked but never invoked during line profiling" is non-actionable
 	# noise it just means the replay didn't exercise that pick. The Line-Level
 	# Drilldown already notes uninvoked picks in one concise line. Drop these
@@ -875,7 +900,7 @@ def render(
 	# "myapp (3 findings, ~420ms)" → 3 cards, instead of a flat list
 	# mixing myapp + erpnext + frappe callsites. Tracked-apps order
 	# wins (user's mental model: my apps first), then remaining apps
-	# by total impact, with "Other (no callsite)" always tail.
+	# by total impact, then the "Other (no callsite)" tail bucket (observations only).
 	try:
 		from optimus.settings import get_tracked_apps
 		tracked_apps = get_tracked_apps()
@@ -921,7 +946,7 @@ def render(
 	observational_findings = _group_findings_by_root_cause(observational_findings)
 	findings_by_app = _bucket_findings_by_app(findings, tracked_apps)
 	observational_findings_by_app = _bucket_findings_by_app(
-		observational_findings, tracked_apps
+		observational_findings, tracked_apps, suppress_no_callsite_bucket=False
 	)
 	_ai_links = _ai_links_by_action(findings_by_app + observational_findings_by_app)
 
@@ -2331,13 +2356,18 @@ def _app_from_finding(finding: dict) -> str:
 def _bucket_findings_by_app(
 	findings: list[dict],
 	tracked_apps: tuple[str, ...] = (),
+	*,
+	suppress_no_callsite_bucket: bool = True,
 ) -> list[dict]:
 	"""Group findings by app into ordered buckets, each
 	``{"app": str, "findings": list, "count": int, "total_impact_ms": float}``.
 
 	Order: tracked apps first (in the admin's configured order), then other
-	apps by total estimated impact desc, then ``_OTHER_APP_LABEL`` (no
-	resolvable callsite) as the tail bucket.
+	apps by total estimated impact desc, then the ``_OTHER_APP_LABEL`` (no
+	resolvable callsite) tail bucket. That tail bucket is emitted only when
+	``suppress_no_callsite_bucket`` is False (the observational breakdown); the
+	actionable breakdown keeps it True so anchorless actionable noise stays
+	suppressed.
 	"""
 	if not findings:
 		return []
@@ -2383,13 +2413,16 @@ def _bucket_findings_by_app(
 	# Tail buckets user-app findings come first.
 	# "Request hotspots" (hot-path findings that lost their callsite to
 	# pyinstrument's collapsing but are still typed) is kept; the
-	# generic "Other (no callsite)" bucket is suppressed entirely
-	# (v0.7.x). Findings binned into that label are typically the
-	# residue of analyzer paths that couldn't attach a representative
-	# callsite surfacing them as a generic tail bucket added noise
-	# without an actionable file:line for the developer.
+	# generic "Other (no callsite)" bucket is suppressed entirely for the
+	# actionable breakdown (v0.7.x): findings binned there are the residue of
+	# analyzer paths that couldn't attach a representative callsite, noise
+	# without an actionable file:line. The OBSERVATIONAL breakdown passes
+	# ``suppress_no_callsite_bucket=False`` so inherently-anchorless observations
+	# (Memory Pressure, Repeated Hot Frame) still render as a tail bucket.
 	if _HOTPATH_BUCKET_LABEL in buckets:
 		ordered.append(_HOTPATH_BUCKET_LABEL)
+	if not suppress_no_callsite_bucket and _OTHER_APP_LABEL in buckets:
+		ordered.append(_OTHER_APP_LABEL)
 
 	out = []
 	for app in ordered:

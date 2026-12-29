@@ -106,7 +106,7 @@
 		}
 
 		// Skip non-profilers: api.status would 403 and pop an error modal.
-		// boot.py sets the flag with the API's role check; missing means an old cached boot.
+		// boot.py sets the flag (System Manager only); missing means an old cached boot.
 		if (frappe.boot && frappe.boot.optimus_can_profile === false) {
 			_diag("[optimus] user lacks a profiler role, widget will not mount");
 			return;

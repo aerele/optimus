@@ -865,13 +865,17 @@ class TestRenderTimeCallsiteResolution:
 		assert "vscode://file" in html                      # _abs → editor link
 		assert 'class="smoking"' in html
 
-	def test_repeated_hot_frame_unresolvable_is_filtered(self):
-		"""A Repeated Hot Frame whose ``function`` key can't be resolved to a real
-		file:line is dropped entirely from rendering (no callsite to act on)."""
+	def test_repeated_hot_frame_unresolvable_renders_without_smoking_gun(self):
+		"""A Repeated Hot Frame whose ``function`` key can't be resolved to a
+		real file:line is an inherently anchorless OBSERVATIONAL finding: it now
+		renders in the Observations section (it is not actionable noise to
+		drop), but with no smoking-gun block since there is no callsite to act
+		on."""
 		doc = _fake_doc([_repeated_hot_frame("nope_xyzq/foo.py::bar")])
 		html = renderer.render_raw(doc, recordings=[])
-		# Filtered: title and smoking-gun both absent.
-		assert "appeared in 3 actions" not in html
+		# Rendered: the observation's title appears (High findings must not vanish).
+		assert "appeared in 3 actions" in html
+		# But no smoking-gun block: there is no resolvable callsite.
 		assert 'class="smoking"' not in html
 
 	def test_function_not_invoked_is_filtered_out(self):
