@@ -8,13 +8,81 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
-## [0.12.184] - 2026-11-17
+## [0.12.195] - 2026-12-29
 
 ### Fixed
 
 - Failed line profiling runs no longer count toward Line Profiling: Max Runs per Session, for manual runs and for auto-arm. Before, a few failed or expired runs could lock line profiling on a session for good, since runs cannot be deleted. A retried failed run counts again, so Retry on a failed run is refused while the session is at the limit.
+- Failed runs stay on the session and have no limit of their own. This is a deliberate choice: a second limit on them would bring the permanent lock back, and starting a run is already limited to 10 a minute per user.
 - The Max Runs per Session description and the README now say that failed runs do not count.
 - The refusal message now gives the limit and says how to continue: record a new session, or raise the limit in Optimus Settings.
+
+## [0.12.194] - 2026-12-22
+
+### Fixed
+
+- The Optimus Session form again says how many findings were not sent to the AI because Optimus gives its own advice for them, and how many were left out because their type is listed under Excluded finding types. The counts were still recorded on every run, but nothing showed them since AI refresh moved to the background. They now appear in the AI refresh banner, for the automatic run after analysis as well as for a manual refresh.
+
+## [0.12.193] - 2026-12-21
+
+### Changed
+- The floating profiler pill is now shown to System Managers (and Administrator) only.
+  Users who only have the Optimus User role no longer see it. The profiler API itself
+  is unchanged and still accepts the Optimus User role.
+
+## [0.12.192] - 2026-12-20
+
+### Changed
+- The app logo shown on the Frappe Apps screen is now the Optimus icon instead of
+  the Aerele logo (`optimus/public/images/optimus_logo.png`).
+
+## [0.12.191] - 2026-12-12
+
+### Changed
+
+- Optimus Settings no longer prints every field description under its field. Each field now has a small info icon next to its label, and clicking it shows the description, the same way ERPNext's settings pages do. This makes the long settings page much shorter. The Tracked Apps table has the same icon. The text of the descriptions is unchanged. The section intro paragraphs that only repeated those descriptions (Skip Rules, Capture Capacity, Display Filters, Analyzer Thresholds, Severity Thresholds and Line Profiling Defaults) are removed; the one fact only the Skip Rules paragraph had, that the profiler's own admin endpoints are always skipped, is now in the request paths description. The Redaction, Sensitivity Profile, AI Fix Suggestions and Privacy & Operations paragraphs are removed as well: the Profile field's description now says that choosing a preset updates all the other fields and lists the retention of each preset, and the Enable AI and Send raw values descriptions already carry the consent and privacy warnings. Only the two Apps paragraphs stay, cut to about two lines each. On Frappe 15 the icon is not available, so the descriptions keep showing under the fields as before.
+
+## [0.12.190] - 2026-11-29
+
+### Fixed
+
+- In the report's "Where the time went" section, the HIGH and BG JOB label no longer sits on top of the bar, where it hid the end of long bars. The bar is now a slim, fixed-width progress bar (200px) and the label has its own column between the bar and the time, so long action names are no longer cut off. Just above the mobile breakpoint, where the fixed columns would otherwise squeeze the name, the bar track narrows so long names keep enough room there as well.
+
+## [0.12.189] - 2026-11-29
+
+### Fixed
+
+- On the Optimus Session form, the header badge no longer says "Ready" while a line profiling run is still going. It now reads "Line profile analyzing" (or "Line profile recording") in grey, matching the run row and the floating pill, and goes back to "Ready" when the run finishes. The "Stop Line Profiling Run" button and the "could not include N function(s)" and "no line profiling run was started" notices are no longer yellow.
+
+## [0.12.188] - 2026-11-29
+
+### Fixed
+
+- In the report's "Queries per action" table the function name is now shown under the callsite path instead of in its own narrow column, where long names were cut off with "...". Long names wrap, so they are always readable in full.
+
+## [0.12.187] - 2026-11-29
+
+### Fixed
+
+- Findings that flag a system condition rather than a specific line of code (worker memory pressure, a hot frame repeated across several actions and similar) are no longer hidden from the report. Because they have no source location they were being dropped, so the "Issues found" count could be lower than the number of findings on the session, and a session whose most serious finding was one of these could show nothing to fix and a Top Severity of "None". They now appear in the Observations section and are counted in the total and the severity breakdown. Regenerating a report picks up the restored count; the session list's Top Severity updates the next time the session is analyzed. Findings that point at your own code are unchanged: one with no source line is still left out, since there is nothing there to open.
+
+---
+
+## [0.12.186] - 2026-11-18
+
+### Fixed
+
+- With two Desk tabs open, starting a new recording in one tab no longer leaves the other tab's pill on "Report ready" for the previous session, where a click opened the old report instead of stopping the new recording. When you return to that tab, the pill now switches to the new recording once the tracked session has finished, and Stop then stops the new one. This also covers a tab left on a line profiling run whose capture already ended. A session that is still being analyzed keeps its pill until it is done.
+
+---
+
+## [0.12.185] - 2026-11-17
+
+### Fixed
+
+- Line profiling no longer stops capturing 10 minutes after Start while the flow is still being reproduced. The run's active flag is now refreshed on every profiled request or background job, the same way a normal recording keeps its session alive, so it only expires after 10 minutes with no profiled traffic.
+- The janitor no longer ends a live line profiling run once it is 11 minutes old, which stopped its capture mid-flow and analyzed only the lines captured so far. It now only expires a Recording run whose active flag has expired or moved to another run, or one that started more than two hours ago: that run is stopped even while its traffic continues, so a run nobody stopped is not profiled forever. Live runs no longer count toward the 100 runs the janitor checks in one pass.
+- Stopping a line profiling run retries, with a short pause, when a profiled request refreshes the active flag at the same moment, so Stop still ends the capture. A failed refresh is logged as a renewal failure and no longer as a failed start. If the flag keeps changing it is logged instead of being skipped silently.
 
 ---
 

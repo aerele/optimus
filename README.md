@@ -2,7 +2,7 @@
 
 **A flow-aware performance profiler for Frappe and ERPNext.** Records a real business workflow (Sales Invoice save → submit → Delivery Note → submit → …), joins it with server resource state and browser-side timings and produces a downloadable HTML report you can actually act on, with full stack traces and SQL literals for internal debugging.
 
-> **Status:** `v0.12.26`: production-ready. MIT-licensed. 1820 unit tests + 39 integration tests in CI on every pull request and on merge to `main` (ruff + pytest on Python 3.14; bench-driven integration suite on Frappe v16). See the [CHANGELOG](./CHANGELOG.md) for the full feature history, including the v0.7.0 rename from `frappe_profiler` → `optimus`.
+> **Status:** `v0.12.193`: production-ready. MIT-licensed. Over 11,000 unit tests and 56 integration tests run in CI on every pull request and on merge (ruff + pytest on Python 3.14; bench-driven integration suite on Frappe v15 and v16). See the [CHANGELOG](./CHANGELOG.md) for the full feature history, including the v0.7.0 rename from `frappe_profiler` → `optimus`.
 
 ---
 
@@ -61,7 +61,7 @@ bench --site <your-site> install-app optimus
 bench restart
 ```
 
-Tested on **Frappe v16** with MariaDB and Redis. The app declares `required_apps = ["frappe"]`. Runtime dependencies are listed in [`pyproject.toml`](./pyproject.toml) and installed by `bench get-app` or `bench setup requirements`: `pyinstrument`, `line_profiler`, `requests`, `sqlparse`, `Jinja2`, `nh3` and `markdown2`. Some include compiled extensions with pre-built wheels; `nh3` is the Rust HTML sanitizer used for AI suggestions. Frappe v16 already installs `nh3` and `markdown2`. On Frappe v15, run `bench setup requirements` after pulling Optimus to install `nh3`; without it, AI suggestions safely fall back to escaped plain text in a `<pre>` block.
+Tested on **Frappe v16** and **v15** with MariaDB and Redis. The app declares `required_apps = ["frappe"]`. Runtime dependencies are listed in [`pyproject.toml`](./pyproject.toml) and installed by `bench get-app` or `bench setup requirements`: `pyinstrument`, `line_profiler`, `requests`, `sqlparse`, `Jinja2`, `nh3` and `markdown2`. Some include compiled extensions with pre-built wheels; `nh3` is the Rust HTML sanitizer used for AI suggestions. Frappe v16 already installs `nh3` and `markdown2`. On Frappe v15, run `bench setup requirements` after pulling Optimus to install `nh3`; without it, AI suggestions safely fall back to escaped plain text in a `<pre>` block.
 
 After install, an **Optimus User** role is created automatically. All existing System Managers are granted this role and new System Managers get it automatically via a `User.validate` hook.
 
@@ -96,11 +96,18 @@ Its color reflects state:
 | Green | Recording | A session is live. Elapsed timer is shown. Click to stop. |
 | Orange | Analyzing | Stop was clicked; the analyze worker is generating the report. |
 | Blue | Report ready | Analyze finished. Click to jump to the Optimus Session form. |
-| Gray | Disabled | The master kill-switch in Optimus Settings is off, or your user lacks the Optimus User role. |
+| Gray | Disabled | The master kill-switch in Optimus Settings is off, or your user is not a System Manager. |
 
-The widget is only shown to users with the **Optimus User** role. System
-Managers receive it automatically; you can grant it to other users via
-**User → Roles**.
+The widget is only shown to users with the **System Manager** role.
+
+When a profiling session finishes, fails or ends with no recorded requests, a
+popup shows the Optimus Session ID and a button that opens the record. It
+appears once per run, even if several tabs are open, and only in a visible tab.
+It waits while you are typing in a text field or while another dialog is open,
+and opens anyway after about 30 seconds. It does not appear when you are
+already on that session's form. A session that recorded no requests is shown as
+**No data** instead of **Report ready**, in the pill, the alert and the
+session form.
 
 The Start dialog lets you set:
 
@@ -122,6 +129,9 @@ read-only sections:
 
 1. **Status + timing**: Recording / Analyzing / Ready / Failed; start
    time; analyze wall-clock duration; counts of actions and findings.
+   While a line profiling run is in progress, the header badge reads
+   **Line profile analyzing** or **Line profile recording** (in grey) instead
+   of **Ready**, and returns to **Ready** when the run finishes.
 2. **Report**: a file link plus action buttons:
    - **Download Report** / **Open Report**: the HTML report. Download asks
      for confirmation because the file holds literal SQL values, request
@@ -163,6 +173,7 @@ redacted: SQL literals, URLs and stack traces are all in the file.
 | Headers + form data | Values under sensitive keys (`Authorization`, `Cookie`, CSRF, anything matching `password\|secret\|token\|api[-_]?key\|...`) become `<REDACTED:keyname>` at capture (SQL literals of sensitive columns become `'<REDACTED>'`) |
 | User notes | bleach-sanitized HTML (strips `<script>`, `onclick`, `javascript:` URLs) |
 | Permission gate | `File.has_permission` hook: System Manager or the recording user (direct `/private/files` downloads bypass it, see above) |
+| Queries per action | Each query is listed with its callsite, and the function that issued it is shown underneath. Long names wrap, so they stay readable in full |
 | Self-contained | Yes: no CDN fonts, no external scripts, no `@import` (`test_report_a11y.py` and `tests_integration/test_safe_report_self_contained_on_real_bench.py`) |
 | PDF | Generated on request through the `download_pdf` API (there is no PDF button); once generated it is shown in the read-only **Report (PDF)** field |
 
@@ -218,6 +229,16 @@ Suggestions → Use the LLM for**:
 - **Humanized "Steps to Reproduce"**: rewrites the auto-captured
   action list into a friendly flow ("Open Sales Invoice list, click
   New, …").
+
+Instead of an API key, a developer can run AI fix suggestions through a local
+subscription CLI: **Codex CLI** (your ChatGPT plan) or **Claude CLI** (your
+Claude subscription). Set **Connection** to *Subscription (local CLI)*, choose
+the CLI, then click **Connect** to check the CLI and its sign-in. Optimus uses
+your own terminal login and keeps no token of its own. This mode is off by
+default. It requires `developer_mode` and the `optimus_allow_subscription_cli`
+site flag, it is meant for personal use on your own developer machine, and it
+must not be used on a shared or customer bench (use an API key there). See
+[`docs/AI-FIXING.md`](./docs/AI-FIXING.md) sections 6.4a (Codex) and 6.4b (Claude) for the setup steps.
 
 Turning an active AI section off disables generation for that section;
 re-rendered reports omit its stored AI block. Deterministic index advice
@@ -450,7 +471,9 @@ Consequences:
 Almost every knob a regular admin needs lives in the **Optimus Settings**
 Single doc (go to **Desk → search "Optimus Settings"**, or
 `/app/optimus-settings`). Three tabs: **General**, **Analysis**, **AI Fix
-Suggestions**. The two ops-only knobs not in the UI (memory caps, lock
+Suggestions**. On Frappe 16, each field's description sits behind a small info
+icon next to its label; click the icon to read it. On Frappe 15 the
+descriptions are shown under the fields. The two ops-only knobs not in the UI (memory caps, lock
 behaviour, etc.) live in `site_config.json`: see the next section.
 
 Resolution order for any field with both a DocType row and a
@@ -579,6 +602,8 @@ Off by default no traffic leaves your bench until you turn it on.
 | Field | Default | Purpose |
 |---|---|---|
 | **Enable AI Fix Suggestions** | ✗ off | Master switch for the entire AI feature. When off, every AI button on the Session form is hidden and the API refuses. |
+| **Connection** | `API Key` | `API Key` or `Subscription (local CLI)`. The subscription mode needs `developer_mode` and the `optimus_allow_subscription_cli` site flag, and uses your own Codex or Claude terminal login instead of an API key. |
+| **Subscription CLI** | `Codex CLI` | Shown when Connection is a subscription. `Codex CLI` or `Claude CLI`; the **Connect** button checks the selected CLI and its sign-in. |
 | **Provider** | `Anthropic` | Wire format. `Anthropic`, `OpenAI`, `Kimi`, `DeepSeek` and `OpenAI-compatible` (which requires Base URL + Model covers Ollama, LM Studio, vLLM, OpenRouter, Together, Groq). |
 | **Base URL** | _empty_ | Leave blank to use the hosted default. Required for `OpenAI-compatible`: e.g. `http://localhost:11434/v1` (Ollama), `http://localhost:1234/v1` (LM Studio). |
 | **Model** | _empty_ | Leave blank for the provider default. Examples: `claude-sonnet-4-6` (Anthropic), `gpt-4.1-mini` (OpenAI), `kimi-k2-0905-preview` (Kimi), `deepseek-flash` (DeepSeek), or your local model name. |
@@ -783,7 +808,7 @@ After `bench migrate`, verify in this order:
    bench --site <site> console
    >>> import optimus
    >>> optimus.__version__
-   '0.12.26'
+   '0.12.193'   # matches __version__ in optimus/__init__.py
    ```
    If this returns an older version, `bench restart` didn't land workers are stale.
 
@@ -864,9 +889,9 @@ cd ~/frappe-bench/apps/optimus
 python -m pytest optimus/tests/ -v
 ```
 
-1820+ unit tests run in ~7 seconds on a laptop. The suite is **decoupled from Frappe**: most tests use JSON fixtures and mocked `frappe.cache` / `frappe.db`, so you can run them without a site. Tests that do need Frappe import guards are gated via `pytest.importorskip` or stubbed at module level.
+Over 11,000 unit tests run in a couple of minutes on a laptop. The suite is **decoupled from Frappe**: most tests use JSON fixtures and mocked `frappe.cache` / `frappe.db`, so you can run them without a site. Tests that do need Frappe import guards are gated via `pytest.importorskip` or stubbed at module level.
 
-A second tier of 39 **integration tests** under `optimus/tests_integration/` exercises a real Frappe v16 bench provisioned by `.github/helper/install.sh` and runs via `bench --site <site> run-tests --app optimus`. These cover install-time invariants, scheduler/cron paths, the atomic Lua merge under multi-worker load and other behaviors that can't be proven from pure-pytest stubs. See `optimus/tests_integration/README.md` for the local-run recipe.
+A second tier of 56 **integration tests** under `optimus/tests_integration/` exercises a real Frappe v15 and v16 bench provisioned by `.github/helper/install.sh` and runs via `bench --site <site> run-tests --app optimus`. These cover install-time invariants, scheduler/cron paths, the atomic Lua merge under multi-worker load and other behaviors that can't be proven from pure-pytest stubs. See `optimus/tests_integration/README.md` for the local-run recipe.
 
 ### Test organization
 

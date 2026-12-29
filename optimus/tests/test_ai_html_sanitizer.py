@@ -56,6 +56,7 @@ _LOOKALIKES = [
 	"https://frappe.io/x",
 	"https://gist.github.com/frappe/x",
 	"https://github.com.attacker.example/frappe/x",
+	"https://github.com/frappe-evil/x",
 ]
 _DOT_SEGMENT_ESCAPES = [
 	"https://github.com/frappe/../someoneelse/x",
@@ -67,6 +68,7 @@ _BAD_CHARACTERS = [
 	"https://docs.frappe.io/a b",
 	"https://docs.frappe.io/\tx",
 	"https://docs.frappe.io/x\x00",
+	"https://docs.frappe.io/x\x7f",
 	"https://docs.frappe.io/café",
 	"https://docs.frappe.іo/x",
 ]

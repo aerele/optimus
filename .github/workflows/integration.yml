@@ -47,7 +47,7 @@ jobs:
         include:
           - frappe: '15'
             ref: version-15
-            python: '3.10'
+            python: '3.11'
           - frappe: '15.83.0'
             ref: v15.83.0
             python: '3.10'
