@@ -581,6 +581,10 @@ def _persist_run(
 
 	# Merge Hot Lines and recheck phase-1 findings.
 	persist.merge_phase2_findings(parent, result)
+	# The merge adds Hot Lines and the recheck can downgrade, so this can move either way.
+	from optimus.analyze import _compute_top_severity
+
+	parent.top_severity = _compute_top_severity(parent.findings)
 
 	parent.flags.ignore_validate_update_after_submit = True
 	from optimus.managed import save_session

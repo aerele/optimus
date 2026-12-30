@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.215] - 2026-12-30
+
+### Changed
+
+- The Top Severity of a session is updated after line profiling, so it can go up or down.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
