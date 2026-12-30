@@ -1097,6 +1097,11 @@ def submit_frontend_metrics(payload: str) -> dict:
 	user = _require_profiler_user()
 
 	ratelimit.enforce_user_rate_limit("submit_frontend_metrics", limit=120, seconds=60)
+	from optimus.settings import is_enabled
+
+	if not is_enabled():
+		# The browser sends this in the background, so a plain reply, not an error popup.
+		return {"accepted": False, "reason": "disabled"}
 	if isinstance(payload, str) and (len(payload) > MAX_FRONTEND_PAYLOAD_BYTES or
 		len(payload.encode("utf-8", errors="replace")) > MAX_FRONTEND_PAYLOAD_BYTES):
 		return {"accepted": False, "reason": "payload too large"}

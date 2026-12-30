@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.245] - 2026-12-31
+
+### Changed
+
+- While Profiler Enabled is off, browser timings are no longer stored. The browser sends them in the background, so you see no message.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
