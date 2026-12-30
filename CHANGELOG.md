@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.239] - 2026-12-31
+
+### Fixed
+
+- Retrying an old line profiling run no longer lets its older times decide the severity of the session's findings when a newer run measured the same function.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

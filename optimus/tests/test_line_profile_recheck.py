@@ -360,6 +360,17 @@ class TestPersist:
 		persist.merge_phase2_findings(parent, _result([], []))
 		assert parent.findings[0]["severity"] == "Medium"
 
+	def test_old_run_retried_after_a_newer_one_started_is_not_the_newest(self):
+		# The retry ended last (20), but it holds what was recorded at 1; the newer run is still being saved.
+		runs = [
+			_run_row([_fn("app.mod.work", 20.0)], run_uuid="old", started_at=1, ended_at=20),
+			_run_row([_fn("app.mod.work", 800.0)], status="Analyzing", run_uuid="new", started_at=10),
+		]
+		parent = _Parent([_finding(impact=1000.0)], runs)
+		persist.merge_phase2_findings(parent, _result([], []))
+		assert parent.findings[0]["severity"] == "High"
+		assert _rc(parent.findings[0])["function_total_ms"] == 800.0
+
 	def test_analyzing_run_without_results_is_not_used(self):
 		row = _run_row([_fn("app.mod.work", 20.0)], status="Analyzing", started_at=2)
 		row.results_json = None
