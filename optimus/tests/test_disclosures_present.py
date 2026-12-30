@@ -120,13 +120,13 @@ def test_frame_truncation_banner_says_what_a_fitted_tree_kept():
 	text, kept = _banner_text(["/private/files/a.json", "/private/files/b.json"])
 
 	assert text == _CUT.format(actions=2, kept=kept, captured=402) + (
-		" Each full tree is attached to the Optimus Session as a file."
+		" Each full tree was saved as a file on the Optimus Session."
 	)
 
 
 @pytest.mark.parametrize("files, attached", [
 	([None], ""),
-	(["/private/files/a.json", None], " Full trees attached to the Optimus Session as files: 1 of 2."),
+	(["/private/files/a.json", None], " Full trees saved as files on the Optimus Session: 1 of 2."),
 ], ids=["write failed", "one of two"])
 def test_frame_truncation_banner_promises_only_the_files_that_exist(files, attached):
 	text, kept = _banner_text(files)

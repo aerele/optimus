@@ -258,7 +258,8 @@ class TestAnalyzeEndToEnd:
 
 		monkeypatch.setattr(call_tree, "_soft_cap_nodes", flaky)
 		result, ctx = _run([self._heavy_action(), self._heavy_action()], calls={0: [_sql(200)]})
-		assert any("Reconciliation failed" in w for w in ctx.warnings)
+		# Actions are counted from 1, as in the other call tree warnings.
+		assert "Reconciliation failed for action 1 (see error log)" in ctx.warnings
 		assert result.aggregate["total_python_ms"] == pytest.approx(350, abs=0.01)
 
 	def test_repeated_hot_frame_comes_back(self):

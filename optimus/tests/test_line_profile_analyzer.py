@@ -468,3 +468,28 @@ def test_phase2_run_display_status_rules():
 	assert phase2_run_display_status(_run("Analyzing", "[{\"x\":1}]")) == "Ready"
 	assert phase2_run_display_status(_run("Analyzing", None)) == "Analyzing"
 	assert phase2_run_display_status(_run("Recording", "")) == "Recording"
+
+
+def test_compute_run_reads_a_tree_that_was_saved_to_a_file(monkeypatch):
+	from types import SimpleNamespace
+
+	from optimus.line_profile import capture
+	from optimus.tests.call_tree_fakes import FakeFiles, marker
+	from optimus.tests.gate_fakes import DOCNAME
+
+	tree = {"function": "<root>", "children": [{"function": "fake_save", "children": []}]}
+	FakeFiles().install(monkeypatch).add(tree)
+	row = SimpleNamespace(call_tree_json=marker(), call_tree_overflow_file=None)
+	monkeypatch.setattr(capture, "read_all_samples", lambda *a: [])
+	monkeypatch.setattr(capture, "read_picks_meta", lambda *a: [{"dotted_path": "fake.app.fn"}])
+	monkeypatch.setattr(capture, "aggregate_samples", lambda *a: [])
+	monkeypatch.setattr(capture, "budget_was_hit", lambda *a: False)
+	monkeypatch.setattr(analyzer, "frappe",
+		SimpleNamespace(get_doc=lambda *a: SimpleNamespace(name=DOCNAME, actions=[row])))
+	seen = []
+	monkeypatch.setattr(analyzer, "analyze", lambda results, call_trees=None: seen.append(call_trees)
+		or SimpleNamespace(warnings=[], aggregate={}))
+
+	analyzer._compute_run(DOCNAME, "fake-run")
+
+	assert seen == [[tree]]

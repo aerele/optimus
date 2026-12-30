@@ -202,7 +202,7 @@ def _persist_one_big_tree(monkeypatch, insert_error):
 	monkeypatch.setattr(analyze, "safe_commit", lambda: None)
 	monkeypatch.setattr(analyze.session, "get_jobs", lambda *a: [])
 	context = analyze.AnalyzeContext("fake-session", "PS-0001")
-	context.actions = [{"idx": 0, "call_tree_json": json.dumps(_two_hot_subtrees())}]
+	context.actions = [{"call_tree_json": json.dumps(_two_hot_subtrees())}]
 	analyze._persist("PS-0001", context, [])
 	return doc, context
 
@@ -211,18 +211,18 @@ def test_persist_stores_the_warnings_of_a_cut_tree_and_logs_a_failed_file_write(
 	doc, context = _persist_one_big_tree(monkeypatch, OSError("disk full"))
 
 	stored = doc.analyzer_warnings.splitlines()
-	assert "Action 0: overflow file write failed; the full call tree is not kept" in stored
-	assert any(line.startswith("Action 0: the call tree was truncated to its ") for line in stored)
+	assert "Action 1: overflow file write failed; the full call tree is not kept" in stored
+	assert any(line.startswith("Action 1: the call tree was truncated to its ") for line in stored)
 	assert context.actions[0]["call_tree_overflow_file"] is None
 	assert error_lines == [
-		"optimus: could not save the full call tree of session PS-0001, action 0, as a File (OSError)"
+		"optimus: could not save the full call tree of session PS-0001, action 1, as a File (OSError)"
 	]
 
 
 def test_persist_stores_the_truncation_warning_when_the_file_was_written(monkeypatch, error_lines):
 	doc, context = _persist_one_big_tree(monkeypatch, None)
 
-	assert doc.analyzer_warnings.startswith("Action 0: the call tree was truncated to its ")
+	assert doc.analyzer_warnings.startswith("Action 1: the call tree was truncated to its ")
 	assert context.actions[0]["call_tree_overflow_file"] == "/private/files/tree.json"
 	assert error_lines == []
 
