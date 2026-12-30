@@ -1709,14 +1709,12 @@ def _strip_own_calls(recordings: list, session_uuid: str) -> None:
 # below is the fallback default used when settings can't be read.
 MAX_QUERIES_ENRICHED_PER_RECORDING = 2000
 
-# Cross-session EXPLAIN cache (Round 2 fix #12). On a stable schema, two
-# consecutive analyze runs often see the same query shapes. Caching the
-# EXPLAIN result for an hour lets the second run skip the DB roundtrip
-# entirely. Override per site via:
-#   site_config.json: optimus_explain_cache_ttl_seconds (default 3600)
-# Set to 0 to disable the cross-session cache entirely (falls back to
-# per-session dedup only).
-DEFAULT_EXPLAIN_CACHE_TTL = 3600
+# Cross-session EXPLAIN cache (Round 2 fix #12). Off by default: a cached plan is stale after
+# an index or schema change, so the next report would still show the old scan. A site with a
+# stable schema can reuse successful EXPLAINs between analyses via
+#   site_config.json: optimus_explain_cache_ttl_seconds (default 0, off)
+# Plans are always deduplicated within one analyze run.
+DEFAULT_EXPLAIN_CACHE_TTL = 0
 
 # Hard cap on the in-memory EXPLAIN cache per analyze run. At ~500B per
 # EXPLAIN row × N rows per query, 1000 entries is roughly 5-50 MB - a
@@ -1781,11 +1779,9 @@ def _enrich_recordings(recordings: list[dict]) -> list[str]:
 	explain_cache: OrderedDict[str, list] = OrderedDict()
 
 	# Cross-session EXPLAIN cache config
-	cache_ttl = int(
-		frappe.conf.get("optimus_explain_cache_ttl_seconds")
-		if frappe.conf.get("optimus_explain_cache_ttl_seconds") is not None
-		else DEFAULT_EXPLAIN_CACHE_TTL
-	)
+	from optimus.settings import conf_int
+
+	cache_ttl = conf_int("optimus_explain_cache_ttl_seconds", DEFAULT_EXPLAIN_CACHE_TTL)
 	use_shared_cache = cache_ttl > 0
 
 	# v0.5.3: per-recording cap is admin-configurable. Fall back to
@@ -1901,7 +1897,8 @@ def _enrich_recordings(recordings: list[dict]) -> list[str]:
 				result = [asdict(t) for t in plan.tables]
 				call["explain_result"] = result
 				_cap_explain_cache(explain_cache, cache_key, result)
-				if use_shared_cache:
+				# A failed EXPLAIN is remembered for this run only.
+				if use_shared_cache and plan.ok:
 					try:
 						frappe.cache.set_value(
 							shared_key,

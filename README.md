@@ -671,7 +671,7 @@ as pre-DocType fallbacks. The DocType row wins if both are set.
 
 | Key | Default | Purpose |
 |---|---|---|
-| `optimus_explain_cache_ttl_seconds` | `3600` | How long `EXPLAIN` results are cached in Redis across analyze runs. `0` disables the cross-session cache. |
+| `optimus_explain_cache_ttl_seconds` | `0` | How long successful `EXPLAIN` results are reused across analyze runs. `0` (the default) reuses nothing between runs. Set it only on a stable schema: a reused plan is stale after an index or schema change until it expires. |
 | `optimus_analyze_gc_collect` | `True` | After analyze frees the pyinstrument session blob, call `gc.collect()` to return RAM to the OS. Safe-on default. Set `False` only if you've measured and the collect pause matters. |
 | `optimus_analyze_nice` | `5` | `os.nice` increment for the async analyze worker lower CPU priority so it doesn't fight live requests. `0` disables. Linux only; ignored on macOS. |
 | `optimus_singleflight_max_wait_seconds` | `600` | Only one session runs the heavy analyze phase at a time; when another session is analyzing, this one waits up to this many seconds (with polite re-enqueue) for it to finish, then proceeds anyway. `0` disables single-flight. |

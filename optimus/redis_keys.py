@@ -216,10 +216,9 @@ def onboarding_seen(user: str) -> str:
 
 
 def explain_cache(cache_key: str) -> str:
-	"""Cache of ``EXPLAIN`` enrichment results, keyed by the analyzer's
-	hash of the normalized query. Persists across sessions so identical
-	queries don't re-EXPLAIN. No explicit TTL survives indefinitely
-	(this is a pure read-through cache and the value is small)."""
+	"""Successful ``EXPLAIN`` results shared between analyses, keyed by the query
+	(``analyze._shape_key``). Off by default: written only when
+	``optimus_explain_cache_ttl_seconds`` is above 0, with that TTL."""
 	return f"profiler:explain:{cache_key}"
 
 

@@ -8,6 +8,17 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.205] - 2026-12-30
+
+### Changed
+
+- EXPLAIN results are no longer kept between analyses by default, so a report made after you add an index shows the new plan. To keep them, set `optimus_explain_cache_ttl_seconds` in the site config. A site that already sets it keeps its value.
+
+### Fixed
+
+- A failed EXPLAIN is no longer reused by later analyses.
+- An EXPLAIN cache time set with `bench set-config` that is not a number no longer makes the analysis fail. It is ignored and written to the log, as are the recording limits when they are not a number.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
