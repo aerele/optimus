@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.204] - 2026-12-30
+
+### Fixed
+
+- Two long queries that start with the same 500 characters no longer share one EXPLAIN result. An analysis can now run more EXPLAINs, for long queries that differ only near the end.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
