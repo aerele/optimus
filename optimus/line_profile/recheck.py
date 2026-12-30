@@ -10,9 +10,9 @@ its ``estimated_impact_ms`` stays the phase-1 estimate and the measured time is 
 from __future__ import annotations
 
 import json
-import os
 import re
 
+from optimus.line_profile.function_index import find_function
 from optimus.line_profile.function_index import num as _num
 
 DOWNGRADE_RATIO = 0.25
@@ -133,16 +133,7 @@ def _resolve_function(detail: dict, index: dict) -> tuple[dict | None, str]:
 	target = _callsite_target(detail)
 	if target is None:
 		return None, _missing_target_reason(detail)
-	filename, name = target
-	# A callsite with a parent folder is matched on it too; a bare filename on the basename alone.
-	folder = os.path.basename(os.path.dirname(filename.rstrip("/")))
-	prefix = (folder, os.path.basename(filename)) if folder else (os.path.basename(filename),)
-	entry = index.get((*prefix, name))
-	if entry is None:
-		entry = index.get((*prefix, name.rsplit(".", 1)[-1]))
-		# Both qualified but different (Bar.process vs Foo.process): another function.
-		if entry is not None and "." in name and "." in entry["qualname"] and name != entry["qualname"]:
-			entry = None
+	entry = find_function(index, *target)
 	if entry is None:
 		return None, "not_profiled"
 	if entry.get("collides"):

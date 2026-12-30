@@ -569,7 +569,7 @@ class TestPhase2Crosslink:
 		run1 = self._phase2_run(
 			dotted_path="myapp.x.my_func",
 			qualname="my_func",
-			file_path="/p/x.py",
+			file_path="/p/myapp/x.py",
 			lines=[
 				{"lineno": 42, "content": "    do_thing()", "hits": 1, "total_ms": 100.0,
 				 "per_hit_us": 100000.0, "content_hash": "h1"},
@@ -579,7 +579,7 @@ class TestPhase2Crosslink:
 		run2 = self._phase2_run(
 			dotted_path="myapp.x.my_func",
 			qualname="my_func",
-			file_path="/p/x.py",
+			file_path="/p/myapp/x.py",
 			lines=[
 				{"lineno": 50, "content": "    other_thing()", "hits": 1, "total_ms": 200.0,
 				 "per_hit_us": 200000.0, "content_hash": "h2"},
