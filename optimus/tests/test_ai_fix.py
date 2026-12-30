@@ -777,11 +777,13 @@ class TestTemperature:
 		ai_fix._call_openai_chat("https://x/v1", "k", "o3-mini", "s", [{"role": "user", "content": "x"}])
 		assert "temperature" not in fp.last.body
 
-	def test_anthropic_call_sets_low_temperature(self, monkeypatch):
+	@pytest.mark.parametrize("model", ["claude-sonnet-4-6", "claude-opus-4-7"])
+	def test_anthropic_call_omits_temperature(self, monkeypatch, model):
+		# current Claude models refuse it, and this path has no parameter ladder to drop it
 		fp = _post_returning(_FakeResp(200, _ANTHROPIC_OK))
 		monkeypatch.setattr(requests, "post", fp)
-		ai_fix._call_anthropic("https://api.anthropic.com", "k", "claude-sonnet-4-6", "s", [{"role": "user", "content": "x"}])
-		assert fp.last.body["temperature"] == ai_fix._TEMPERATURE
+		ai_fix._call_anthropic("https://api.anthropic.com", "k", model, "s", [{"role": "user", "content": "x"}])
+		assert "temperature" not in fp.last.body
 
 	def test_is_reasoning_model_truth_table(self):
 		for m in ("o1", "o1-mini", "o3", "o3-mini", "o4-mini", "O3"):
