@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.208] - 2026-12-30
+
+### Fixed
+
+- The report now shows the real number of waiting background jobs. It always showed 0, so Background Queue Backlog was never reported. When the queue Redis does not answer, each read gives up after about half a second, not without limit. A recorded request or job reads it twice, so it waits about one second longer. Behind Redis Sentinel, each node that does not answer can add its own half second to each read.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
