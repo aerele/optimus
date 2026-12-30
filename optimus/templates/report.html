@@ -3552,14 +3552,7 @@
     {% if report_data.frame_truncation and report_data.frame_truncation.actions_affected > 0 %}
     <div class="warning-banner" style="background:#fff3cd; border-left:4px solid #f0ad4e; padding:10px 14px; margin:8px 0 14px; border-radius:4px;">
       <p class="small" style="margin:0;">
-        <strong>Note:</strong> this session captured
-        <strong>{{ report_data.frame_truncation.captured }}</strong>
-        call-tree frames across
-        {{ report_data.frame_truncation.actions_affected }}
-        action{{ "s" if report_data.frame_truncation.actions_affected != 1 else "" }};
-        only the top {{ report_data.frame_truncation.keep_limit }} by self-time
-        {{ "are" if report_data.frame_truncation.keep_limit != 1 else "is" }} shown.
-        Re-run with a longer profile budget or narrower time window to see the rest.
+        <strong>Note:</strong> {{ report_data.frame_truncation.note }}
       </p>
     </div>
     {% endif %}

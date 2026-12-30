@@ -185,6 +185,28 @@ def test_slow_job_does_not_steal_a_top_n_slot():
 	assert panel.count('class="call-tree-action"') == 3
 
 
+def _marker_action(**marker):
+	return {"call_tree_json": json.dumps({"_overflow": True, **marker}), "duration_ms": 1600,
+		"action_label": "Submit Sales Invoice"}
+
+
+def test_an_overflow_marker_names_the_attached_file():
+	# An earlier version stored only this pointer for a large tree.
+	action = _marker_action(url="/private/files/tree<b>_action_0.json")
+
+	html = renderer._render_call_tree_panel([action])
+
+	assert "too large to store" in html and "Submit Sales Invoice" in html
+	assert "tree&lt;b&gt;_action_0.json" in html and "<b>" not in html
+	assert "/private/files" not in html and "<a " not in html
+
+
+def test_an_overflow_marker_without_a_url_still_says_where_the_tree_is():
+	html = renderer._render_call_tree_panel([_marker_action()])
+
+	assert "attached to the Optimus Session as a JSON file." in html
+
+
 def test_drilldown_chain_strips_doctype_suffix():
 	# _attach_action_context suffixes a hook finding's callsite.function with
 	# " (DocType)" before the chain is built, but the pyinstrument tree holds the

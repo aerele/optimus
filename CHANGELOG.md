@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.207] - 2026-12-30
+
+### Fixed
+
+- Very large call trees are shown in the report again. Long query text is shortened first, then the query entries are left out of the tree. If it is still too large, only the slowest functions are kept, and a note in the Hot frames section says how many of the total are kept. The full tree is attached to the session as a file when the file can be saved, and the JSON export holds the same shortened tree. For sessions analyzed before this version, the report names the attached file instead.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
