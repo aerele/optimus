@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.210] - 2026-12-30
+
+### Fixed
+
+- Creating several new documents in a loop is no longer reported as fetching the same document again and again.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

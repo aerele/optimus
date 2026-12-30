@@ -4,9 +4,13 @@
 """Tests for the sidecar wrap factory in capture.py, exercising the wrap
 mechanics in isolation via a fake local proxy (no real Frappe runtime)."""
 
+from types import SimpleNamespace
+
 import pytest
 
-from optimus import capture
+from optimus import capture, settings
+from optimus.analyzers import redundant_calls
+from optimus.analyzers.base import AnalyzeContext
 
 
 class FakeLocal:
@@ -151,6 +155,62 @@ def test_wrap_identify_args_failure_does_not_break_orig_call(fake_local, monkeyp
 	assert fake_local.optimus_sidecar == []
 	# Re-entrancy flag must be cleared even on the skip path
 	assert getattr(fake_local, "_profiler_in_wrap", False) is False
+
+
+# --- get_doc: only a DocType name is a fetch ---------------------------------
+
+# Stands in for the real caller stack, whose frames are this test file (Optimus's own code).
+_LOOP_STACK = [
+	{"filename": "apps/myapp/controllers/bulk.py", "lineno": 42, "function": "create_todos"},
+	{"filename": "frappe/handler.py", "lineno": 46, "function": "handle"},
+]
+
+
+def _redundant_findings(monkeypatch, sidecar):
+	monkeypatch.setattr(settings, "get_config", lambda: SimpleNamespace(
+		tracked_apps=(), redundant_doc_threshold=5, redundant_cache_threshold=10, redundant_perm_threshold=10,
+	))
+	monkeypatch.setattr(redundant_calls, "installed_apps_allowlist", lambda: None)
+	context = AnalyzeContext(session_uuid="t", docname="t")
+	context.actions = [{"action_label": "my_app.api.create_todos", "duration_ms": 100}]
+	recording = {"uuid": "r", "calls": [], "sidecar": [dict(e, caller_stack=_LOOP_STACK) for e in sidecar]}
+	return redundant_calls.analyze([recording], context).findings
+
+
+@pytest.mark.parametrize("args,kwargs", [
+	(({"doctype": "ToDo", "description": "call"},), {}),
+	((SimpleNamespace(doctype="ToDo", name="TD-1"),), {}),
+	((), {"doctype": "ToDo", "description": "call"}),
+], ids=["dict", "document", "keywords"])
+def test_building_a_document_in_memory_is_not_a_fetch(fake_local, args, kwargs):
+	fake_local._profiler_active_session_id = "test-session"
+	document = object()
+	wrapped = capture._make_wrap(lambda *a, **kw: document, "get_doc", local_proxy=fake_local)
+
+	assert wrapped(*args, **kwargs) is document
+	assert not hasattr(fake_local, "optimus_sidecar")
+	assert fake_local._profiler_in_wrap is False
+
+
+def test_inserting_five_new_documents_is_not_a_redundant_fetch(monkeypatch, fake_local):
+	fake_local._profiler_active_session_id = "test-session"
+	wrapped = capture._make_wrap(lambda *a, **kw: None, "get_doc", local_proxy=fake_local)
+
+	for i in range(5):
+		wrapped({"doctype": "ToDo", "description": f"Call customer {i}"})
+
+	assert _redundant_findings(monkeypatch, getattr(fake_local, "optimus_sidecar", [])) == []
+
+
+def test_a_single_doctype_loaded_five_times_is_still_reported(monkeypatch, fake_local):
+	fake_local._profiler_active_session_id = "test-session"
+	wrapped = capture._make_wrap(lambda *a, **kw: None, "get_doc", local_proxy=fake_local)
+
+	for _ in range(5):
+		wrapped("System Settings")
+
+	(finding,) = _redundant_findings(monkeypatch, fake_local.optimus_sidecar)
+	assert "System Settings" in finding["title"]
 
 
 def test_start_pyi_session_returns_none_when_unavailable(monkeypatch, fake_local):

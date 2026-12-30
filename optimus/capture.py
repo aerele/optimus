@@ -88,8 +88,8 @@ def _identify_args(fn_name: str, args: tuple, kwargs: dict):
 
 	Sub-shapes per wrapped function:
 	  - get_doc("DocType", "name")     → ((doctype, name), (doctype, hash(name)))
-	  - get_doc({"doctype": ..., ...}) → from dict; name may be missing on unsaved
-	    docs ("__islocal"=1), leaving just doctype
+	  - get_doc({"doctype": ..., ...}), a Document or keywords alone → (None, None):
+	    the document is built or returned in memory, so nothing is fetched
 	  - cache_get(self, key)           → (key, hash(key))
 	  - has_permission(doctype, ptype, doc) → ((doctype, name, ptype),
 	    (doctype, hash(name), ptype)), name extracted from doc
@@ -98,16 +98,12 @@ def _identify_args(fn_name: str, args: tuple, kwargs: dict):
 	use as dict keys in redundant_calls bucketing.
 	"""
 	if fn_name == "get_doc":
-		first = args[0] if len(args) > 0 else kwargs.get("doctype")
-		# Dict-arg form: frappe.get_doc({"doctype": "X", "name": "Y", ...})
-		if isinstance(first, dict):
-			doctype = first.get("doctype")
-			name = first.get("name") if not first.get("__islocal") else None
-		else:
-			doctype = first
-			name = args[1] if len(args) > 1 else kwargs.get("name")
-		# Coerce to strings/None so the result is always hashable
-		doctype = str(doctype) if doctype is not None else None
+		# Only a DocType name reads the database (a Single is named by it alone).
+		if not args or not isinstance(args[0], str):
+			return None, None
+		doctype = args[0]
+		name = args[1] if len(args) > 1 else kwargs.get("name")
+		# Coerce to str/None so the result is always hashable
 		name = str(name) if name is not None else None
 		return (doctype, name), (doctype, _hash_identifier(name))
 
@@ -448,7 +444,8 @@ def _make_wrap(orig, fn_name: str, local_proxy=None):
 		# from running observability code never breaks the host call.
 		try:
 			identifier_raw, identifier_safe = _identify_args(fn_name, args, kwargs)
-			entry = {
+			# get_doc without an identifier built a document in memory: nothing to record.
+			entry = None if fn_name == "get_doc" and identifier_safe is None else {
 				"fn_name": fn_name,
 				"identifier_raw": identifier_raw,
 				"identifier_safe": identifier_safe,

@@ -223,6 +223,20 @@ def test_an_unhashable_argument_is_still_skipped():
 	assert [w for w in ctx.warnings if "skipped 8" in w]
 
 
+def test_the_skipped_entry_warning_does_not_guess_the_cause():
+	"""A dict-arg get_doc records no sidecar entry, so the warning must not blame it."""
+	recording = {
+		"uuid": "rec-1",
+		"calls": [],
+		"sidecar": [_sidecar_entry("cache_get", ({"a": 1},), ({"a": 1},)) for _ in range(8)],
+		"pyi_session": None,
+	}
+	ctx = AnalyzeContext(session_uuid="t", docname="t")
+	redundant_calls.analyze([recording], ctx)
+	(warning,) = [w for w in ctx.warnings if "skipped" in w]
+	assert warning == "redundant_calls: skipped 8 sidecar entries with unhashable identifiers."
+
+
 # ---------------------------------------------------------------------------
 # v0.5.2: callsite-based filtering
 # ---------------------------------------------------------------------------
