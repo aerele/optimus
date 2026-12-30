@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.203] - 2026-12-30
+
+### Changed
+
+- While Profiler Enabled is off, starting a session or a line profiling run now shows a message instead of recording nothing, and scripts that call `optimus.api.start` get an error. A line profiling run that is already going no longer traces new requests and jobs, and automatic line profiling does not start. You can still stop a run.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
