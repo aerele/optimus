@@ -12,7 +12,9 @@ queue depth over threshold).
 """
 
 import json
+import math
 
+from optimus import safe_call
 from optimus.analyzers.base import SEVERITY_ORDER, AnalyzerResult
 
 # Thresholds tunable via site_config.json: optimus_infra_*
@@ -27,14 +29,26 @@ MIN_ACTIONS_AFFECTED = 2
 
 
 def _conf(key: str, default):
+    """A numeric site_config value, or ``default``. ``bench set-config`` without ``-p``
+    stores a string."""
     try:
         import frappe
 
-        v = frappe.conf.get(key)
-        if v is not None:
-            return v
+        raw = frappe.conf.get(key)
     except Exception:
+        return default
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+        if math.isfinite(value):
+            return int(value) if value.is_integer() else value
+    except (TypeError, ValueError, OverflowError):
         pass
+    safe_call.log_error_line(
+        f"optimus: the site config value of {key} is not a number; the default is used",
+        dedupe_seconds=3600,
+    )
     return default
 
 

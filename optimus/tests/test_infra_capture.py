@@ -54,32 +54,84 @@ def test_redis_source_uses_frappe_cache_directly(monkeypatch):
 	assert out["redis_instantaneous_ops_per_sec"] == 99
 
 
-def test_rq_queues_use_frappe_cache_as_their_connection(monkeypatch):
-	"""Companion guard for _read_rq: it must pass frappe.cache as the rq.Queue
-	connection, not getattr(frappe.cache, 'redis', None), which would pass None and
-	fall through to rq's default connection logic."""
+def test_rq_queues_read_the_bench_queues_over_one_queue_connection(monkeypatch):
+	"""The job queues live on redis_queue under bench-prefixed names, not on frappe.cache."""
 	import frappe
 
 	from optimus import infra_capture
 
-	cache = object()
-	seen = []
+	connections, seen = [], []
+
+	def connect():
+		connections.append(object())
+		return connections[-1]
 
 	class FakeQueue:
 		def __init__(self, name, connection=None):
 			seen.append((name, connection))
 			self.count = 3
 
-	rq = types.ModuleType("rq")
-	rq.Queue = FakeQueue
-	monkeypatch.setitem(sys.modules, "rq", rq)
-	monkeypatch.setattr(frappe, "cache", cache, raising=False)
+	_install_queue_stubs(monkeypatch, connect, FakeQueue)
+	monkeypatch.setattr(frappe, "cache", object(), raising=False)
 
 	out = {}
 	infra_capture._read_rq(out)
 
-	assert seen == [("default", cache), ("short", cache), ("long", cache)]
+	assert len(connections) == 1
+	assert seen == [(f"acme-bench:{name}", connections[0]) for name in ("default", "short", "long")]
 	assert out == {"rq_queue_default": 3, "rq_queue_short": 3, "rq_queue_long": 3}
+
+
+def test_rq_depth_with_the_queue_redis_down_tries_once_without_the_retry(monkeypatch):
+	"""The decorated get_redis_conn retries with 1 s waits, inside the user's request."""
+	from optimus import infra_capture
+
+	calls = []
+
+	def undecorated():
+		calls.append("undecorated")
+		raise ConnectionError("queue redis is down")
+
+	def decorated():
+		calls.append("decorated")
+		raise ConnectionError("queue redis is down")
+
+	decorated.__wrapped__ = undecorated
+	_install_queue_stubs(monkeypatch, decorated, None)
+	lines = _capture_error_lines(monkeypatch)
+
+	out = {key: None for key in infra_capture._EXPECTED_KEYS}
+	infra_capture._read_rq(out)
+	infra_capture._read_rq(out)
+
+	assert calls == ["undecorated", "undecorated"]
+	assert [out[f"rq_queue_{name}"] for name in ("default", "short", "long")] == [None, None, None]
+	assert lines == ["optimus: could not read the background queue depth (ConnectionError)"]
+
+
+def test_rq_depth_gives_up_at_the_first_queue_that_fails(monkeypatch):
+	"""The client connects lazily, so a down server is first seen by the count."""
+	from optimus import infra_capture
+
+	asked = []
+
+	class DownQueue:
+		def __init__(self, name, connection=None):
+			asked.append(name)
+
+		@property
+		def count(self):
+			raise ConnectionError("queue redis is down")
+
+	_install_queue_stubs(monkeypatch, object, DownQueue)
+	lines = _capture_error_lines(monkeypatch)
+
+	out = {}
+	infra_capture._read_rq(out)
+
+	assert asked == ["acme-bench:default"]
+	assert out == {}
+	assert len(lines) == 1
 
 
 def test_snapshot_returns_expected_keys(monkeypatch):
@@ -288,12 +340,34 @@ def _install_infra_stubs(monkeypatch, break_psutil=False):
     )
 
     # ---- rq stub ----------------------------------------------------------
-    fake_rq = types.ModuleType("rq")
-
     class FakeQueue:
         def __init__(self, name, connection=None):
             self.name = name
-            self.count = {"default": 2, "short": 0, "long": 1}.get(name, 0)
+            self.count = {"default": 2, "short": 0, "long": 1}.get(name.split(":")[-1], 0)
 
-    fake_rq.Queue = FakeQueue
-    monkeypatch.setitem(sys.modules, "rq", fake_rq)
+    _install_queue_stubs(monkeypatch, object, FakeQueue)
+
+
+def _install_queue_stubs(monkeypatch, connect, queue_class):
+	"""Stand-ins for ``rq.Queue`` and the two ``background_jobs`` functions ``_read_rq`` uses."""
+	import frappe.utils
+
+	rq = types.ModuleType("rq")
+	rq.Queue = queue_class
+	monkeypatch.setitem(sys.modules, "rq", rq)
+
+	background_jobs = types.ModuleType("frappe.utils.background_jobs")
+	background_jobs.get_redis_conn = connect
+	background_jobs.generate_qname = lambda name: f"acme-bench:{name}"
+	monkeypatch.setitem(sys.modules, "frappe.utils.background_jobs", background_jobs)
+	monkeypatch.setattr(frappe.utils, "background_jobs", background_jobs, raising=False)
+
+
+def _capture_error_lines(monkeypatch):
+	"""The lines written to the optimus log at ERROR, the level a production site keeps."""
+	import frappe
+
+	lines = []
+	logger = types.SimpleNamespace(error=lines.append)
+	monkeypatch.setattr(frappe, "logger", lambda name=None: logger, raising=False)
+	return lines

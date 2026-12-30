@@ -15,6 +15,8 @@ import os
 
 import frappe
 
+from optimus import safe_call
+
 # Counter-style metrics diff() subtracts start from end to produce deltas.
 # Everything else is a gauge that passes through as the end value.
 _COUNTER_KEYS = {
@@ -176,13 +178,24 @@ def _read_redis(out: dict) -> None:
 
 
 def _read_rq(out: dict) -> None:
-    import rq
+    """Queue depths from the queue Redis, under this bench's queue names.
 
-    # frappe.cache is the redis client directly (see _read_redis comment).
-    # rq.Queue accepts a redis.Redis instance as its `connection` arg.
-    for name in ("default", "short", "long"):
-        try:
-            q = rq.Queue(name, connection=frappe.cache)
-            out[f"rq_queue_{name}"] = int(q.count)
-        except Exception:
-            out[f"rq_queue_{name}"] = None
+    This runs inside the user's request and ``get_redis_conn`` retries 5 times with 1 s
+    waits, so the undecorated function is called and the first failure gives up.
+    """
+    from frappe.utils import background_jobs
+    from rq import Queue
+
+    def _read() -> None:
+        connect = background_jobs.get_redis_conn
+        connection = getattr(connect, "__wrapped__", connect)()
+        for name in ("default", "short", "long"):
+            queue = Queue(background_jobs.generate_qname(name), connection=connection)
+            out[f"rq_queue_{name}"] = int(queue.count)
+
+    def _report(error_type: str) -> None:
+        safe_call.log_error_line(
+            f"optimus: could not read the background queue depth ({error_type})", dedupe_seconds=3600
+        )
+
+    safe_call.best_effort(_read, None, on_error=_report)
