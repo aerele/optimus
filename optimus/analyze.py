@@ -11,6 +11,7 @@ exception). A successful run deletes the session's Redis state; a failed run
 leaves it so analyze can be retried.
 """
 
+import hashlib
 import html
 import json
 import math
@@ -1709,14 +1710,12 @@ def _strip_own_calls(recordings: list, session_uuid: str) -> None:
 # below is the fallback default used when settings can't be read.
 MAX_QUERIES_ENRICHED_PER_RECORDING = 2000
 
-# Cross-session EXPLAIN cache (Round 2 fix #12). On a stable schema, two
-# consecutive analyze runs often see the same query shapes. Caching the
-# EXPLAIN result for an hour lets the second run skip the DB roundtrip
-# entirely. Override per site via:
-#   site_config.json: optimus_explain_cache_ttl_seconds (default 3600)
-# Set to 0 to disable the cross-session cache entirely (falls back to
-# per-session dedup only).
-DEFAULT_EXPLAIN_CACHE_TTL = 3600
+# Cross-session EXPLAIN cache (Round 2 fix #12). Off by default: a cached plan is stale after
+# an index or schema change, so the next report would still show the old scan. A site with a
+# stable schema can reuse successful EXPLAINs between analyses via
+#   site_config.json: optimus_explain_cache_ttl_seconds (default 0, off)
+# Plans are always deduplicated within one analyze run.
+DEFAULT_EXPLAIN_CACHE_TTL = 0
 
 # Hard cap on the in-memory EXPLAIN cache per analyze run. At ~500B per
 # EXPLAIN row × N rows per query, 1000 entries is roughly 5-50 MB - a
@@ -1772,8 +1771,8 @@ def _enrich_recordings(recordings: list[dict]) -> list[str]:
 	except Exception:
 		throttle_sleep_s = 0.005
 	explains_issued = 0
-	# Cache EXPLAIN results by normalized query shape so we don't re-run
-	# EXPLAIN on the same query hundreds of times within a single session.
+	# Cache EXPLAIN results by query so we don't re-run EXPLAIN on the
+	# same query hundreds of times within a single session.
 	# This is the in-memory first tier; the second tier is the
 	# cross-session frappe.cache lookup below. Bounded with FIFO
 	# eviction at _EXPLAIN_CACHE_MAX_PER_ANALYZE to keep a 10K-unique-
@@ -1781,11 +1780,9 @@ def _enrich_recordings(recordings: list[dict]) -> list[str]:
 	explain_cache: OrderedDict[str, list] = OrderedDict()
 
 	# Cross-session EXPLAIN cache config
-	cache_ttl = int(
-		frappe.conf.get("optimus_explain_cache_ttl_seconds")
-		if frappe.conf.get("optimus_explain_cache_ttl_seconds") is not None
-		else DEFAULT_EXPLAIN_CACHE_TTL
-	)
+	from optimus.settings import conf_int
+
+	cache_ttl = conf_int("optimus_explain_cache_ttl_seconds", DEFAULT_EXPLAIN_CACHE_TTL)
 	use_shared_cache = cache_ttl > 0
 
 	# v0.5.3: per-recording cap is admin-configurable. Fall back to
@@ -1864,9 +1861,7 @@ def _enrich_recordings(recordings: list[dict]) -> list[str]:
 					warnings.append(str(exc))
 				continue
 
-			# Dedupe EXPLAIN by normalized query shape. The recorder
-			# hasn't computed normalized_query yet (mark_duplicates runs
-			# below), so compute a temporary shape key here.
+			# Dedupe EXPLAIN on the whole query text, apart from whitespace.
 			cache_key = _shape_key(call["query"])
 
 			# First tier: in-memory cache for this analyze run
@@ -1901,7 +1896,8 @@ def _enrich_recordings(recordings: list[dict]) -> list[str]:
 				result = [asdict(t) for t in plan.tables]
 				call["explain_result"] = result
 				_cap_explain_cache(explain_cache, cache_key, result)
-				if use_shared_cache:
+				# A failed EXPLAIN is remembered for this run only.
+				if use_shared_cache and plan.ok:
 					try:
 						frappe.cache.set_value(
 							shared_key,
@@ -2120,12 +2116,11 @@ def _mark_duplicates_past_cap(recording: dict, enriched: list, enriched_raw: lis
 
 
 def _shape_key(query: str) -> str:
-	"""Cheap query-shape key for EXPLAIN dedup: lower-case, collapse whitespace,
-	truncate. Not proper normalization (mark_duplicates does that later); just
-	enough to tell whether two queries are shaped the same for caching."""
-	import re
-
-	return re.sub(r"\s+", " ", query.lower().strip())[:500]
+	"""The EXPLAIN dedup and cache key: a hash of the query with its whitespace collapsed. The
+	text is not cut (long queries share their first 500 characters) or lower-cased (Postgres
+	quoted names are case-sensitive)."""
+	text = re.sub(r"\s+", " ", query.strip())
+	return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 # ---------------------------------------------------------------------------
