@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.226] - 2026-12-31
+
+### Fixed
+
+- Stopping a line profiling run while a request or job was still running lost its line times, and the run said that the functions were not exercised. The analysis now waits up to 30 seconds for them, and the report says so when some did not end in time.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

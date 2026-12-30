@@ -12,9 +12,12 @@ before the body and ``disable()`` + per-line stats RPUSH'd to Redis after.
 No SQL recording, pyinstrument or sidecar wraps: only line-level timings.
 """
 
+import uuid
+
 import frappe
 
 from optimus import hooks_callbacks, safe_call
+from optimus.capture import job_retry_state
 from optimus.line_profile import capture
 
 
@@ -73,6 +76,7 @@ def before_request_line_profile(*args, **kwargs) -> None:
 		if hooks_callbacks._should_skip_request():
 			return
 
+		_list_request(run_uuid)
 		profiler = capture.make_profiler(run_uuid)
 		if profiler is None:
 			return
@@ -135,7 +139,10 @@ def after_request_line_profile(*args, **kwargs) -> None:
 	frappe.local._lp_profiler = None
 	frappe.local._lp_run_uuid = None
 	frappe.local._lp_active = None  # invalidate the per-request is_active cache
-	failure = _finish_capture(profiler, run_uuid)
+	try:
+		failure = _finish_capture(profiler, run_uuid)
+	finally:
+		_unlist_request()
 	if failure is not None:
 		_log_capture_failure("line profiling after_request failed", failure)
 
@@ -179,6 +186,7 @@ def before_job_line_profile(method=None, kwargs=None, **rest) -> None:
 		if capture.is_active(user) != run_uuid:
 			return
 
+		_list_job(run_uuid)
 		profiler = capture.make_profiler(run_uuid)
 		if profiler is None:
 			return
@@ -233,7 +241,10 @@ def after_job_line_profile(method=None, kwargs=None, result=None, **rest) -> Non
 	frappe.local._lp_profiler = None
 	frappe.local._lp_run_uuid = None
 	frappe.local._lp_active = None
-	failure = _finish_capture(profiler, run_uuid)
+	try:
+		failure = _finish_capture(profiler, run_uuid)
+	finally:
+		_unlist_job()
 	if failure is not None:
 		_log_capture_failure("line profiling after_job failed", failure)
 
@@ -250,6 +261,40 @@ def _renew_active(user):
 def _log_capture_failure(title, failure):
 	from optimus.ai_fix import log_ai_failure
 	log_ai_failure(title, failure)
+
+
+def _list_request(run_uuid):
+	"""List this request as being traced, so the analysis waits for its samples. The after hook takes
+	it off once they are stored; the callback does when another app's after hook failed before ours."""
+	callbacks = getattr(getattr(frappe.local, "request", None), "after_response", None)
+	if callbacks is None:
+		return  # nothing would take it off the list
+	token = uuid.uuid4().hex
+	capture.begin_capture(run_uuid, token)
+	frappe.local._lp_in_flight = (run_uuid, token)
+	callbacks.add(lambda: capture.end_capture(run_uuid, token))
+
+
+def _unlist_request():
+	in_flight = getattr(frappe.local, "_lp_in_flight", None)
+	if in_flight:
+		capture.end_capture(*in_flight)
+
+
+def _list_job(run_uuid):
+	"""The same for a job. The token outlives ``frappe.local``: the attempts of a job that Frappe
+	retries share it, and the last attempt ends it also when that one is not traced."""
+	retry_state = job_retry_state(create=True)
+	if retry_state is None or "lp_in_flight" in retry_state:
+		return
+	retry_state["lp_in_flight"] = (run_uuid, uuid.uuid4().hex)
+	capture.begin_capture(*retry_state["lp_in_flight"])
+
+
+def _unlist_job():
+	in_flight = (job_retry_state(create=False) or {}).pop("lp_in_flight", None)
+	if in_flight:
+		capture.end_capture(*in_flight)
 
 
 def _discard_failed_start(profiler):

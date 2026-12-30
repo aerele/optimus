@@ -12,6 +12,8 @@ prefix on both sides.
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from optimus import renderer
 from optimus.renderer.line_drilldown import _render_phase2_diff_table
 
@@ -89,6 +91,19 @@ class TestDiffDeltaCellStyling:
 		assert 'class="removed"' in html
 
 
+def test_intro_of_a_run_with_a_note_names_no_missing_heading():
+	from optimus.renderer.line_drilldown import _render_line_drilldown_panel
+
+	results = [{"dotted_path": "app.mod.work", "qualname": "work", "file": "/x/app/mod.py", "lines": []}]
+	run = SimpleNamespace(run_uuid="r1", status="Ready", started_at=None, ended_at=None, total_ms=0,
+		picks_json="[]", results_json=json.dumps(results),
+		warnings_json=json.dumps(["Partial line data: some lines are missing."]))
+	panel = _render_line_drilldown_panel(SimpleNamespace(phase_2_runs=[run]))
+	assert '<div class="truncation-banner-body">Partial line data: some lines are missing.</div>' in panel
+	assert "No line data in this pass:" in panel
+	assert "Not exercised in this pass" not in panel
+
+
 class TestPanelStatusForRunsStillAnalyzing:
 	def _panel(self, results_json):
 		from optimus.renderer.line_drilldown import _render_line_drilldown_panel
@@ -103,3 +118,12 @@ class TestPanelStatusForRunsStillAnalyzing:
 
 	def test_unsaved_run_keeps_its_stored_status(self):
 		assert "status-Analyzing" in self._panel(None)
+
+
+@pytest.mark.parametrize("warnings_json", ["{not json", "5", '{"a": "b"}', "[5, null]"])
+def test_panel_renders_when_the_stored_warnings_are_unreadable(warnings_json):
+	from optimus.renderer.line_drilldown import _render_line_drilldown_panel
+
+	run = SimpleNamespace(run_uuid="r1", status="Ready", started_at=None, ended_at=None, total_ms=0,
+		picks_json="[]", results_json="[]", warnings_json=warnings_json)
+	assert 'id="line-drilldown"' in _render_line_drilldown_panel(SimpleNamespace(phase_2_runs=[run]))

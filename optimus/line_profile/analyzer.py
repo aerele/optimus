@@ -19,6 +19,7 @@ import re
 from optimus import safe_call
 from optimus.analyzers.base import AnalyzerResult, dur
 from optimus.line_profile import persist
+from optimus.timing import CAPTURE_WAIT_SECONDS
 
 try:
 	import frappe  # type: ignore[import-not-found]
@@ -351,6 +352,7 @@ def _attach_phase1_hint(finding: dict, hint: dict) -> None:
 def analyze(
 	results_json: list[dict],
 	call_trees: list[dict] | None = None,
+	explained: frozenset | set = frozenset(),
 ) -> AnalyzerResult:
 	"""Pure: turn the merged phase-2 ``results_json`` into an AnalyzerResult.
 
@@ -368,6 +370,9 @@ def analyze(
 	session. When given, a leaf whose hot line still looks like a call into
 	uninstrumented code gets a ``phase1_hint`` pointing at the hottest user-code
 	descendant, so the developer knows which function to re-pick.
+
+	``explained`` (optional): picks whose missing lines another warning of the run already
+	explains; they are left out of the "weren't exercised" warning.
 
 	Output:
 	  - findings: a ``Hot Line`` per leaf function whose hot line is the real
@@ -441,7 +446,9 @@ def analyze(
 	uninvoked_paths: list[str] = []
 	for qualname, c in classifications.items():
 		if not c["invoked"]:
-			uninvoked_paths.append(c["fn"].get("dotted_path") or qualname)
+			path = c["fn"].get("dotted_path") or qualname
+			if path not in explained:
+				uninvoked_paths.append(path)
 			continue
 		if c["passthrough_to"]:
 			# Suppress defer to the deeper leaf's finding. The chain is
@@ -470,7 +477,8 @@ def analyze(
 		warnings.append(
 			f"{len(uninvoked_paths)} picked function(s) weren't exercised in this "
 			f"pass: {', '.join(uninvoked_paths)}. Re-run the flow that calls them "
-			"to capture their lines."
+			"to capture their lines, and click Stop only after its background jobs have finished: "
+			"a job that starts after Stop is not traced."
 		)
 
 	return AnalyzerResult(
@@ -511,6 +519,7 @@ def _compute_run(parent_docname: str, run_uuid: str):
 	from optimus.line_profile import capture
 	from optimus.line_profile.jobs import InputChanged, MissingInput
 
+	still_running = capture.wait_for_captures(run_uuid)
 	try:
 		samples = capture.read_all_samples(run_uuid)
 		picks = capture.read_picks_meta(run_uuid)
@@ -548,7 +557,16 @@ def _compute_run(parent_docname: str, run_uuid: str):
 		call_trees = []
 	if guard.pending():
 		raise guard.interrupt()
-	result = analyze(results_json, call_trees=call_trees or None)
+	notes: list[str] = []  # why some line data of this run is missing
+	explained: set[str] = set()  # the picks these notes account for
+	if still_running:
+		explained.update(pick["dotted_path"] for pick in picks)
+		notes.append(
+			f"{still_running} request(s) or job(s) had not ended {CAPTURE_WAIT_SECONDS} seconds after Stop, "
+			"so their lines are missing. Run the flow again and click Stop after it has finished."
+		)
+	result = analyze(results_json, call_trees=call_trees or None, explained=explained)
+	result.warnings.extend(f"{persist.PARTIAL_WARNING_PREFIX} {note}" for note in notes)
 	if capture.budget_was_hit(run_uuid):
 		result.warnings.append(
 			persist.BUDGET_WARNING_PREFIX + " to avoid freezing the flow, so "
