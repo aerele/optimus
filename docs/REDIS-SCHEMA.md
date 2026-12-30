@@ -91,14 +91,14 @@ when you add a new key; the audit test asserts this table matches
 | `profiler:lp:<run_uuid>:picks` | hash | Frappe pickle | none (cleanup_run deletes) | Dotted function paths → metadata. |
 | `profiler:lp:<run_uuid>:source` | hash | Frappe pickle | none (cleanup_run deletes) | Dotted paths → `[{lineno, content}]`. |
 | `profiler:lp:<run_uuid>:samples` | list | Frappe pickle | none (cleanup_run deletes) | Per-line wall_ms samples. |
-| `profiler:lp:budget_hit:<run_uuid>` | string ("1") | raw | 3600s | Sample-budget exceeded flag. |
+| `profiler:lp:budget_hit:<run_uuid>` | string ("1") | raw | 24 h (`line_profile.capture.DATA_TTL_SECONDS`) | Set when a request or job reaches the line profiling overhead budget, so the run is marked partial. |
 
 ### 2.5 Cross-session / app-level
 
 | Pattern | Value | Encoding | TTL | Notes |
 |---|---|---|---|---|
 | `profiler:onboarding_seen:<user>` | **enveloped** string (v0.12.13+) | Frappe pickle around `{"_v": 1, "data": "1"}` | 1 year (`ONBOARDING_CACHE_TTL_SECONDS`) | Dismissed-toast marker. Migrated to the v0.12.0 envelope in v0.12.13. The reader (`check_onboarding_seen`) uses `unwrap_value` so legacy bare-string writes from pre-v0.12.13 still resolve. |
-| `profiler:explain:<cache_key>` | **enveloped** list[dict] (v0.12.17+) | Frappe pickle around `{"_v": 1, "data": [<row>, ...]}` | TTL via `optimus_explain_cache_ttl_seconds` site_config (default 3600s) | EXPLAIN result hash; persists across sessions. Migrated to the v0.12.0 envelope in v0.12.17. Reads accept legacy bare-list shape for backward compat with pre-v0.12.17 writers. |
+| `profiler:explain:<cache_key>` | **enveloped** list[dict] (v0.12.17+) | Frappe pickle around `{"_v": 1, "data": [<row>, ...]}` | `optimus_explain_cache_ttl_seconds` site_config (default 0: off, nothing is written) | Successful EXPLAIN results shared between analyses, keyed by a hash of the query text. A reused plan is stale after an index or schema change until it expires. Migrated to the v0.12.0 envelope in v0.12.17. Reads accept legacy bare-list shape for backward compat with pre-v0.12.17 writers. |
 | `optimus:analyze:inflight` | string (holder's session uuid) | Frappe pickle, written by a raw `SET NX EX` | 300s (`_SINGLEFLIGHT_TTL_SECONDS`) | Single-flight guard; heartbeated by the live analyze; auto-clears on worker death. Taken only when free (`SET NX EX`, so two racing analyses cannot both take it), renewed with `EXPIRE` while held, and always read from Redis after dropping it from the job's `frappe.local.cache` (that cache lives for the whole RQ job, so a cached holder goes stale). |
 | `optimus:retention_backlog` | **enveloped** integer (v0.12.13+) | Frappe pickle around `{"_v": 1, "data": <int>}` | 3600s | Janitor backlog counter when daily sweep hits its per-run cap. Migrated to the v0.12.0 envelope in v0.12.13. Write-only inside the app operator dashboards reading directly from Redis see the envelope shape. |
 | `optimus_settings_cached` | **enveloped** dataclass dict (v0.12.11+) | Frappe pickle around `{"_v": 1, "data": {...}}` | 60 seconds (invalidated after the settings save commits) | No shared-cache fill from an uncommitted write transaction; failed reads are not cached. Each request or job also memoizes the resolved config on `frappe.local` for at most 60 seconds (only a Redis hit or a config written to Redis; `settings.invalidate_config()` clears both). Pre-prefix legacy name; kept as-is to avoid a one-shot cache miss on upgrade. **First value migrated to the v0.12.0 versioned envelope (v0.12.11).** Reads still accept legacy bare-dict shape for backward compat with pre-v0.12.11 writers. |
@@ -209,8 +209,9 @@ Most keys carry an explicit TTL via `frappe.cache.set_value(..., expires_in_sec=
 
 * `profiler:session:<uuid>:meta` / `:recordings` / `:pending_jobs` / `:jobs`: explicit delete by `delete_session_state` on analyze completion. If analyze crashes before that runs, the janitor's `sweep_orphan_redis_state` daily cron picks up the orphans.
 * `profiler:lp:<uuid>:picks` / `:source` / `:samples`: explicit delete by `cleanup_run`. If a worker dies mid-run, the janitor's `sweep_stale_phase2_runs` 5-minute cron picks up the orphans.
-* `profiler:explain:<cache_key>`: persistent read-through cache. Small per-entry; not worth a TTL.
 * `optimus_settings_cached`: invalidated by the Optimus Settings DocType's `on_update` (Frappe's standard cache invalidation pattern, not a TTL).
+
+`profiler:explain:<cache_key>` has a TTL: the shared EXPLAIN cache is off by default, and when `optimus_explain_cache_ttl_seconds` turns it on every entry expires after that many seconds.
 
 `optimus:schema_version` has no TTL; it is rewritten at every app start (see section 4). `bench clear-cache` does not clear `optimus:*` keys.
 

@@ -8,6 +8,43 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.198] - 2026-12-30
+
+### Upgrade steps
+
+1. Update the app and run `bench --site <site> migrate`.
+2. Run `bench restart`.
+3. After the restart, run `bench --site <site> clear-cache`. If you skip this step, requests that use an API key may not be recorded.
+
+To go back to an earlier version, switch the code, run `bench restart`, and then run `bench --site <site> clear-cache`.
+
+### Changed
+
+- **Requests that use an API key, Basic authentication or an OAuth token are now recorded** while their user is recording, and line profiled during that user's line profiling run. Before, they were missed. Each recorded request also restarts the 10-minute idle timer and counts toward the recording limit (200 by default). If an integration calls the site with the recording user's key, a session you forget to stop stays open and can fill up to that limit. To leave such calls out, add their paths to Skip Request Paths, or the user to Skip Users, in Optimus Settings.
+- While Profiler Enabled is off, starting a session or a line profiling run now shows a message instead of recording nothing, and scripts that call `optimus.api.start` get an error. A line profiling run that is already going no longer traces new requests and jobs, and automatic line profiling does not start. You can still stop a run.
+- EXPLAIN results are no longer kept between analyses by default, so a report made after you add an index shows the new plan. To keep them, set `optimus_explain_cache_ttl_seconds` in the site config. A site that already sets it keeps its value.
+- A slow document event is now reported as Hook Bottleneck. This covers a DocType's own methods, such as `validate`, and the hooks that apps add. Before, these were reported as Slow Hot Path, so counts by type can differ from older reports.
+- On PostgreSQL, a full table scan now shows about how many rows the table holds, estimated from the table statistics, instead of how many rows the query was expected to return. Some findings get a higher severity.
+- The Top Severity of a session is updated after line profiling, so it can go up or down.
+- Optimus no longer sends a temperature setting to the Anthropic provider, because current Claude models refuse it.
+
+### Fixed
+
+- Privacy: on PostgreSQL, values from your queries, such as email addresses, could appear in the report, the export and the text sent to the AI provider. New analyses keep only the structure of the query plan. Findings saved before this version still hold these values in the database: delete those sessions, or let Session Retention remove them. To clean an existing report file, use Regenerate Reports.
+- Privacy: secrets saved as a name and a value in separate fields, such as webhook headers and API parameters, are now masked in recorded form data.
+- Security: the title of a session is shown as plain text in the "Profiler started" message.
+- Security: the AI fix safety check now blocks a database schema change that is split over several strings. A saved answer that contains one is withheld with the usual notice.
+- Very large call trees are shown in the report again. Long query text is shortened first, then the query entries are left out of the tree. If it is still too large, only the slowest functions are kept and a warning says how many of the total are shown. The full tree is attached to the session as a file, and the JSON export holds the same shortened tree. For sessions analyzed before this version, the report names the attached file instead.
+- Two long queries that start with the same 500 characters no longer share one EXPLAIN result, and a failed EXPLAIN is no longer reused by later analyses.
+- The report now shows the real number of waiting background jobs. It always showed 0, so Background Queue Backlog was never reported.
+- Infrastructure limits set with `bench set-config` without `-p` now work. A value that is not a number is ignored and written to the log.
+- Creating several new documents in a loop is no longer reported as fetching the same document again and again.
+- Line profiling now shows times for methods that a class inherits, marks a run as partial when it reached its time limit, and keeps the findings of functions that share a name.
+- The line profiling hint now also appears on findings from save and submit actions, and it is no longer taken from a file of the same name in another folder. The comparison of two runs shows its line numbers and times.
+- A request or job that ended early could leave the Python profiler running, which slowed later requests on the same worker and left them without a call tree. The profiler is now stopped.
+- Browser timings are no longer lost when the browser refuses to send them all at once while a page closes.
+- Stopping or force stopping a line profiling run, or the end of background job capture, no longer throws away unsaved edits on the session form.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

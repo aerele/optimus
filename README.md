@@ -65,7 +65,7 @@ Tested on **Frappe v16** and **v15** with MariaDB and Redis. The app declares `r
 
 After install, an **Optimus User** role is created automatically. All existing System Managers are granted this role and new System Managers get it automatically via a `User.validate` hook.
 
-> **After every upgrade:** run `bench restart` so the new sign / verify code loads. Sessions captured **before** the restart have null call trees on their actions their line profiling picker dialog opens with a yellow "No curated functions available" callout pointing this out. Capture a fresh session after the restart for a working picker.
+> **After every upgrade:** run `bench --site <your-site> migrate`, then `bench restart` so the new code loads, then `bench --site <your-site> clear-cache`. Frappe caches the app's hook list, so without the last step, after the restart, requests that use an API key may not be recorded. To go back to an earlier version, switch the code, run `bench restart`, then `clear-cache`. Sessions captured **before** the restart have null call trees on their actions their line profiling picker dialog opens with a yellow "No curated functions available" callout pointing this out. Capture a fresh session after the restart for a working picker.
 
 ---
 
@@ -280,7 +280,7 @@ Optimus emits 23 finding types: 19 from the 11 built-in analyzers (tables below)
 | Type | Trigger | Actionable detail |
 |---|---|---|
 | **Slow Hot Path** | A Python subtree consumes > 25% of action wall time AND > 200 ms | Function name + full call tree + SQL leaves grafted under the right frame |
-| **Hook Bottleneck** | Same shape as Slow Hot Path, but the subtree root is a doc-event hook (called via `Document.run_method`) | Names the specific hook function so the user knows which hook to optimize |
+| **Hook Bottleneck** | Same thresholds as Slow Hot Path, for a function that ran as part of a doc event: the DocType's own methods and the app hooks Frappe runs when a document is saved, submitted, renamed or deleted | Names the doc event handler so the user knows what to optimize |
 | **Repeated Hot Frame** | The same `file::function` appears in ≥3 actions and consumes ≥500 ms across the session | User-actionable: optimizing this function helps every flow that touches it. v0.5.1 filter skips plumbing (werkzeug, frappe.handler, frappe.utils) but keeps `Document.run_method`, `has_permission`, `make_autoname`, etc. |
 | **Redundant Call** | The same `frappe.get_doc(doctype, name)` / `frappe.cache.get_value(key)` / `has_permission(...)` fired N times from the same callsite (thresholds 5/10/10, configurable) | Callsite + arg hash + *"cache or hoist this call"* |
 
@@ -317,7 +317,7 @@ Optimus emits 23 finding types: 19 from the 11 built-in analyzers (tables below)
 Five sentences:
 
 1. **Don't fork the recorder.** We reuse `frappe.recorder.Recorder`, `record(force=True)` and `dump()` for SQL capture. Our app adds session tracking, per-user activation, background-job inheritance, resource/frontend capture and the analyze pipeline on top.
-2. **Per-user activation via hook ordering.** Frappe's `before_request` runs `frappe.recorder.record()` first (no-op without a global flag); our `before_request` runs second and calls `record(force=True)` only if the current user has an active session in our Redis pointer.
+2. **Per-user activation via hook ordering.** Frappe's `before_request` runs `frappe.recorder.record()` first (no-op without a global flag); our `before_request` runs second and calls `record(force=True)` only if the current user has an active session in our Redis pointer. A request with an API key, Basic authentication or an OAuth token gets its user only after `before_request`, so the same hook is also listed in `auth_hooks` and runs again once Frappe has set the user; it then starts line profiling too. The queries of the authentication itself are not recorded, a user set by another app's later auth hook is missed, and a token request that Frappe then refuses for its IP address is still recorded.
 3. **Background-job session inheritance via a `frappe.enqueue` patch.** We wrap the canonical `enqueue` to inject `_profiler_session_id` into job kwargs whenever the calling user has an active session; the worker's `before_job` hook pops the marker (so the user's method never sees it) and activates recording for the job.
 4. **Frontend capture wraps WHATWG primitives, not Frappe APIs.** `optimus_frontend.js` hooks `window.fetch` and `XMLHttpRequest.prototype.open/send` directly the same approach every production APM library uses. Survives future Frappe upgrades because `fetch` and `XHR` are stable web platform standards, while jQuery `ajaxComplete` hooks would break when Frappe drops jQuery.
 5. **Eleven analyzers, all pure functions.** Per-action breakdown, top-N slow queries, N+1 (by callsite), EXPLAIN flags, index suggestions (verified against schema), per-table breakdown, Python call tree (v0.3.0), redundant calls (v0.3.0), lock contention, infra pressure (v0.5.0), frontend timings (v0.5.0). Each is independently testable from JSON fixtures with no Frappe DB access.
@@ -432,14 +432,14 @@ Background jobs spawned by the recording user's actions are automatically captur
 | Cap | Default | Configurable via |
 |---|---|---|
 | Max recordings per session | 200 | `optimus_max_recordings_per_session` |
-| Idle timeout | 10 minutes | The session stops after 10 minutes without activity (matches recorder TTL, not configurable) |
+| Idle timeout | 10 minutes | The session stops after 10 minutes without activity (matches recorder TTL, not configurable). Every recorded request renews it, including requests that use the recording user's API key; to leave polling calls out, add them to **Skip Request Paths** |
 | Captured data retention | 6 hours | Per-request call trees, infrastructure readings and browser timings expire from Redis 6 hours after capture (`optimus/timing.py`), or when analysis completes and cleans them up. SQL recordings have no expiry and stay until the session is analyzed or cleaned up |
 | Analyze total wall clock | 20 minutes | (5-min headroom under RQ long-queue 25-min timeout) |
 | Per-analyzer soft cap | 60 seconds | (soft warning, doesn't halt) |
 | Inline-analyze recording count (scheduler-disabled path) | 50 | `optimus_inline_analyze_limit` |
 | Frontend XHR entries per session | 1000 | (tail-preferring, hardcoded) |
 | Frontend Web Vitals entries per session | 200 | (tail-preferring, hardcoded) |
-| Call tree size per action before file overflow | 200 KB | (overflows to private File attachment) |
+| Call tree size per action before file overflow | 200 KB | A larger tree is cut to fit and stays in the report (long SQL text first, then the SQL entries, then the coldest Python frames). The full tree goes to a private File attachment; the JSON export holds the shortened one |
 | Call tree hard-truncate ceiling | 16 MB | (last-resort sanity guard) |
 
 If a session hits the recordings cap, the analyze report shows a warning under `analyzer_warnings`. Subsequent recordings are silently dropped until the customer restarts.
@@ -487,7 +487,7 @@ populated.
 
 | Field | Default | Purpose |
 |---|---|---|
-| **Profiler Enabled** | ✓ on | Master kill-switch. When off, no requests or background jobs are profiled even when users have active sessions. Use it to pause site-wide instrumentation without touching individual widgets. |
+| **Profiler Enabled** | ✓ on | Master kill-switch. When off, no requests or background jobs are profiled or line profiled even when users have active sessions or runs, and new sessions and line profiling runs are refused. You can still stop them. Use it to pause site-wide instrumentation without touching individual widgets. |
 | **Session Retention (days)** | `30` | Optimus Session rows older than this only in `Ready` or `Failed` state are deleted by the daily housekeeping job, along with their attached HTML reports and `File` rows. `0` = keep forever. **Strict keeps sessions for only 1 day.** _Reference: Strict 1 · Recommended 30 · Relaxed 7._ |
 
 #### Apps section
@@ -671,7 +671,7 @@ as pre-DocType fallbacks. The DocType row wins if both are set.
 
 | Key | Default | Purpose |
 |---|---|---|
-| `optimus_explain_cache_ttl_seconds` | `3600` | How long `EXPLAIN` results are cached in Redis across analyze runs. `0` disables the cross-session cache. |
+| `optimus_explain_cache_ttl_seconds` | `0` | How long successful `EXPLAIN` results are reused across analyze runs. `0` (the default) reuses nothing between runs. Set it only on a stable schema: a reused plan is stale after an index or schema change until it expires. |
 | `optimus_analyze_gc_collect` | `True` | After analyze frees the pyinstrument session blob, call `gc.collect()` to return RAM to the OS. Safe-on default. Set `False` only if you've measured and the collect pause matters. |
 | `optimus_analyze_nice` | `5` | `os.nice` increment for the async analyze worker lower CPU priority so it doesn't fight live requests. `0` disables. Linux only; ignored on macOS. |
 | `optimus_singleflight_max_wait_seconds` | `600` | Only one session runs the heavy analyze phase at a time; when another session is analyzing, this one waits up to this many seconds (with polite re-enqueue) for it to finish, then proceeds anyway. `0` disables single-flight. |
@@ -876,7 +876,7 @@ On scheduler-disabled sites, analyze runs inline inside the stop request. A sess
 
 ### Call tree is huge and slows down the Optimus Session form load
 
-v0.5.0 caps `v5_aggregate_json` at 200 timeline entries + 500 XHR matches + 100 orphans with tail-preferring truncation. If you're still seeing slow form loads, check `analyzer_warnings` for the truncation count and the per-action `call_tree_json` field trees larger than 200 KB overflow to a private File attachment rather than inlining.
+v0.5.0 caps `v5_aggregate_json` at 200 timeline entries + 500 XHR matches + 100 orphans with tail-preferring truncation. If you're still seeing slow form loads, check `analyzer_warnings` for the truncation count and the per-action `call_tree_json` field trees larger than 200 KB are cut to fit the row, and the full tree goes to a private File attachment.
 
 ---
 

@@ -193,9 +193,9 @@ def lp_samples(run_uuid: str) -> str:
 
 
 def lp_budget_hit(run_uuid: str) -> str:
-	"""Per-run flag set when the per-pass sample budget is hit. Value:
-	the literal string ``"1"``. TTL: 3600s (explicit cap so a forgotten
-	flag doesn't outlive the run). Cleared by ``clear_budget_hit``."""
+	"""Per-run flag set when a request or job reaches the line profiling overhead
+	budget. Value: the literal string ``"1"``. TTL: 24 h, as long as the run's other
+	data (``line_profile.capture.DATA_TTL_SECONDS``). Cleared by ``clear_budget_hit``."""
 	return f"profiler:lp:budget_hit:{run_uuid}"
 
 
@@ -216,10 +216,9 @@ def onboarding_seen(user: str) -> str:
 
 
 def explain_cache(cache_key: str) -> str:
-	"""Cache of ``EXPLAIN`` enrichment results, keyed by the analyzer's
-	hash of the normalized query. Persists across sessions so identical
-	queries don't re-EXPLAIN. No explicit TTL survives indefinitely
-	(this is a pure read-through cache and the value is small)."""
+	"""Successful ``EXPLAIN`` results shared between analyses, keyed by the analyzer's
+	hash of the query text (whitespace collapsed). Off by default: written only when
+	``optimus_explain_cache_ttl_seconds`` is above 0, with that TTL."""
 	return f"profiler:explain:{cache_key}"
 
 
