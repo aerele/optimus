@@ -83,6 +83,35 @@ def test_other_set_value_calls_are_left_alone(payload):
 	assert redact_sensitive(payload) == payload
 
 
+@pytest.mark.parametrize("name", ["X-Auth", "Ocp-Apim-Subscription-Key"])
+@pytest.mark.parametrize("as_text", [False, True], ids=["rows", "rows as JSON text"])
+def test_set_value_of_a_webhooks_header_rows_is_masked(name, as_text):
+	rows = [{"key": "Content-Type", "value": "application/json"}, {"key": name, "value": "S3CRET-W"}]
+	payload = {
+		"doctype": "Webhook", "name": "HOOK-1", "fieldname": "webhook_headers",
+		"value": json.dumps(rows) if as_text else rows,
+	}
+
+	out = redact_sensitive(payload)["value"]
+
+	out = json.loads(out) if as_text else out
+	assert [row["value"] for row in out] == ["application/json", f"<REDACTED:{name}>"]
+	assert rows[1]["value"] == "S3CRET-W"
+
+
+def test_a_bulk_update_of_a_header_value_is_masked():
+	# frappe.client.bulk_update names each row by docname, not by its header.
+	docs = [
+		{"doctype": "Webhook Header", "docname": "a1b2", "value": "S3CRET-B"},
+		{"doctype": "ToDo", "docname": "t1", "value": "buy milk"},
+		{"doctype": "Webhook Header", "docname": "c3d4", "key": "Content-Type", "value": "application/json"},
+	]
+
+	out = json.loads(redact_sensitive({"docs": json.dumps(docs)})["docs"])
+
+	assert [row["value"] for row in out] == ["<REDACTED:value>", "buy milk", "application/json"]
+
+
 def test_an_ordinary_pair_is_left_alone():
 	payload = {"rows": [{"key": "color", "value": "red"}, {"parameter": "limit", "value": 20}]}
 

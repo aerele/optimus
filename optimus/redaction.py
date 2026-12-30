@@ -240,6 +240,11 @@ def _redact_container(payload, extra_keys: tuple[str, ...], depth: int, walk: _W
 				out[value_key] = f"<REDACTED:{name}>"
 		if header_row and "fieldname" in out:
 			out["fieldname"] = _edit_json(out["fieldname"], _mask_header_fields)
+		# bulk_update names a header row by docname only, so its value could be any secret.
+		if header_row and "value" in out and not {"key", "fieldname"} & out.keys():
+			out["value"] = "<REDACTED:value>"
+		if out.get("fieldname") == "webhook_headers" and "value" in out:
+			out["value"] = _edit_json(out["value"], _mask_header_rows)
 		if "webhook_headers" in out:
 			out["webhook_headers"] = _edit_json(out["webhook_headers"], _mask_header_rows)
 		return out
@@ -770,6 +775,8 @@ _COMPOUND_SQL_NAMES = (
 )
 _EXACT_SQL_NAMES = ("csrf", "cookie", "hash", "recovery", "sid", "sessiondata", "bank_party_account_number")
 DEFAULT_SENSITIVE_SQL_COLUMNS: tuple[str, ...] = _COMPOUND_SQL_NAMES + _EXACT_SQL_NAMES
+# Rows Frappe names by the secret itself (autoname ``field:access_token`` and the like).
+SECRET_NAMED_DOCTYPES = ("OAuth Bearer Token", "OAuth Authorization Code")
 
 # A string literal shaped like a stored secret is masked wherever it sits.
 _SECRET_SHAPE = re.compile(
@@ -927,10 +934,19 @@ def _names(extras: tuple[str, ...]) -> _Names:
 	return _Names(extras)
 
 
+def _statement_extras(sql: str) -> tuple[str, ...]:
+	"""Columns that hold a secret in this statement only."""
+	extras = ("name",) if any(f"tab{doctype}" in sql for doctype in SECRET_NAMED_DOCTYPES) else ()
+	# A Webhook's Version row lists a header change as ["value", old, new], which names no header.
+	if "tabVersion" in sql and "webhook_headers" in sql:
+		extras += ("value",)
+	return extras
+
+
 def sql_names_hit(sql: str, extra_columns: tuple[str, ...] = ()) -> bool:
 	"""True when ``sql`` names a sensitive column or holds a stored-secret value shape.
 	Short names (``sid``, ``otp``) must stand alone, so ``show_sidebar`` is not a hit."""
-	return _names(tuple(extra_columns or ())).hit(sql)
+	return _names((*(extra_columns or ()), *_statement_extras(sql))).hit(sql)
 
 
 # Statement grammar.
@@ -1574,8 +1590,10 @@ def redact_sql_outcome(
 	``dialect`` is ``"mariadb"``, ``"postgres"`` or None. With None the statement is read both
 	ways and omitted when the two readings disagree on a string.
 	"""
-	names = _names(tuple(extra_columns or ()))
-	if not sql_str or not names.hit(sql_str):
+	if not sql_str:
+		return sql_str, False
+	names = _names((*(extra_columns or ()), *_statement_extras(sql_str)))
+	if not names.hit(sql_str):
 		return sql_str, False
 	if len(sql_str) > MAX_REDACTED_SQL_CHARS or (dialect != "mariadb" and _has_many_dollar_tags(sql_str)):
 		return OMITTED_SQL, True

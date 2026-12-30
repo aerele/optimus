@@ -29,6 +29,8 @@ import time
 import weakref
 from contextvars import ContextVar
 
+from optimus.redaction import INLINE_PLACEHOLDER, SECRET_NAMED_DOCTYPES
+
 # Optional dependency capture degrades gracefully if pyinstrument is
 # not installed (e.g. air-gapped environments, broken pip cache).
 try:
@@ -85,6 +87,11 @@ def _hash_identifier(value) -> str:
 	return hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:12]
 
 
+def _stored_name(doctype, name):
+	"""``name`` as the report may show it: some rows are named by their secret."""
+	return INLINE_PLACEHOLDER if name is not None and doctype in SECRET_NAMED_DOCTYPES else name
+
+
 def _identify_args(fn_name: str, args: tuple, kwargs: dict):
 	"""Build (identifier_raw, identifier_safe) for one captured call.
 
@@ -106,7 +113,7 @@ def _identify_args(fn_name: str, args: tuple, kwargs: dict):
 		name = args[1] if len(args) > 1 else kwargs.get("name")
 		# Coerce to str/None so the result is always hashable
 		name = str(name) if name is not None else None
-		return (args[0], name), (args[0], _hash_identifier(name))
+		return (args[0], _stored_name(args[0], name)), (args[0], _hash_identifier(name))
 
 	if fn_name == "cache_get":
 		# This wraps RedisWrapper.get_value (a method), so args[0] is the
@@ -141,7 +148,9 @@ def _identify_args(fn_name: str, args: tuple, kwargs: dict):
 		doctype = str(doctype) if doctype is not None else None
 		ptype = str(ptype) if ptype is not None else None
 		name = str(name) if name is not None else None
-		return (doctype, name, ptype), (doctype, _hash_identifier(name), ptype)
+		# has_permission(doc=...) may leave the doctype to the document.
+		shown = _stored_name(doctype or getattr(doc, "doctype", None), name)
+		return (doctype, shown, ptype), (doctype, _hash_identifier(name), ptype)
 
 	# Unknown return None tuples so the bucket key is hashable but
 	# meaningless (the redundant_calls analyzer skips such entries).
