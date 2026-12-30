@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.216] - 2026-12-30
+
+### Fixed
+
+- The comparison of two line profiling runs now shows its line numbers and times.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
