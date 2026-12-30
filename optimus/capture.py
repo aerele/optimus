@@ -26,6 +26,8 @@ import random
 import re
 import sys as _sys
 import time
+import weakref
+from contextvars import ContextVar
 
 # Optional dependency capture degrades gracefully if pyinstrument is
 # not installed (e.g. air-gapped environments, broken pip cache).
@@ -797,6 +799,22 @@ def is_recording(recorder) -> bool:
 	return getattr(recorder, "_recording", True) is not False
 
 
+# The profiler last started in this context (thread or greenlet). ``frappe.local`` is emptied
+# between requests, so a request or job that skipped its after hook leaves no other way to reach it.
+_last_profiler = ContextVar("optimus_last_profiler", default=None)
+
+
+def stop_leaked_profiler(local_proxy) -> bool:
+	"""Stop the last profiler of this context if it still runs and is not this request's own.
+	Returns True when it stopped one."""
+	ref = _last_profiler.get()
+	prof = ref() if ref is not None else None
+	if prof is None or not prof.is_running or prof is getattr(local_proxy, "optimus_pyinstrument", None):
+		return False
+	prof.stop()
+	return True
+
+
 def _start_pyi_session(local_proxy, interval_ms: float = DEFAULT_SAMPLER_INTERVAL_MS):
 	"""Start a pyinstrument profiler scoped to this request.
 
@@ -809,9 +827,15 @@ def _start_pyi_session(local_proxy, interval_ms: float = DEFAULT_SAMPLER_INTERVA
 	try:
 		from pyinstrument import Profiler
 
+		# A profiler left running would make start() fail for every later request of this thread.
+		try:
+			stop_leaked_profiler(local_proxy)
+		except Exception:
+			pass
 		# pyinstrument expects interval in seconds (float)
 		prof = Profiler(interval=interval_ms / 1000.0, async_mode="enabled")
 		prof.start()
+		_last_profiler.set(weakref.ref(prof))
 		local_proxy.optimus_pyinstrument = prof
 		return prof
 	except Exception:

@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.218] - 2026-12-30
+
+### Fixed
+
+- A request or job that ended early could leave the Python profiler running, which slowed later requests on the same worker and left them without a call tree. The profiler is now stopped.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

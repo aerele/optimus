@@ -208,6 +208,18 @@ def _should_skip_user(user: str | None) -> bool:
 		return False
 
 
+def _stop_leaked_profiler():
+	"""Stop a sampler left running on this thread by a request or job that skipped its after hook."""
+	try:
+		if _capture.stop_leaked_profiler(frappe.local):
+			safe_call.log_error_line(
+				"optimus: stopped a Python profiler left running by an earlier request or job",
+				dedupe_key="leaked profiler",
+			)
+	except Exception:
+		pass
+
+
 def before_request(*args, **kwargs):
 	"""Activate the recorder if the current user has an active profiler session.
 
@@ -215,6 +227,7 @@ def before_request(*args, **kwargs):
 	Redis GET (the active-session pointer) plus an early return, with no settings
 	read. Other hooks may still read their own keys.
 	"""
+	_stop_leaked_profiler()
 	try:
 		# v0.5.3: deferred sidecar-wrap install. The module-level
 		# install in optimus/__init__.py skips when frappe
@@ -517,6 +530,7 @@ def _started_from_a_session(kwargs):
 
 def before_job(method=None, kwargs=None, **rest):
 	"""Activate the recorder if this job belongs to an active profiler session."""
+	_stop_leaked_profiler()
 	try:
 		# v0.5.3: same deferred-install path as before_request. A job
 		# worker process boots independently of the web request path,
@@ -800,7 +814,10 @@ def _dump_capture_state_to_redis(recording_uuid: str | None) -> None:
 	Best-effort: failures log but never break the request.
 	"""
 	if not recording_uuid:
-		# No recorder ran on this request nothing to dump.
+		# No recorder ran, or the handler removed it (frappe.recorder.do_not_record): nothing
+		# to dump, but a profiler this request started must still be stopped.
+		if getattr(frappe.local, "optimus_pyinstrument", None) is not None:
+			_capture._force_stop_inflight_capture(local_proxy=frappe.local)
 		_clear_capture_locals()
 		return
 
