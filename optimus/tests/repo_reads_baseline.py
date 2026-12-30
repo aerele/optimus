@@ -132,4 +132,4 @@ BASELINE = {
 }
 
 # Valid ``# test-lint: repo-read-ok`` markers in the scanned tree.
-MARKED_TOTAL = 2
+MARKED_TOTAL = 3

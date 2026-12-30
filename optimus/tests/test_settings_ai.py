@@ -63,7 +63,6 @@ class TestAiConfigResolution:
 			"auto_expand_max_depth": 10,
 			"auto_expand_min_ms": 50.0,
 			"skip_request_paths": (),
-			"skip_users": (),
 			"ai_enabled": False,
 			"ai_provider": None,
 			"ai_base_url": None,

@@ -94,7 +94,9 @@ class TestDefaults:
 		assert cfg.auto_expand_min_ms == 50.0
 		# Skip lists default to empty tuple (immutable for caching).
 		assert cfg.skip_request_paths == ()
-		assert cfg.skip_users == ()
+
+	def test_there_is_no_skip_users_setting(self):
+		assert not hasattr(settings.OptimusConfig(), "skip_users")
 
 	def test_config_is_frozen(self):
 		cfg = settings.OptimusConfig()

@@ -64,7 +64,6 @@ def env(monkeypatch):
 		headers=[],
 		cache_writes={},
 		enabled=True,
-		skip_users=[],
 		bg_started=[],
 		bg_finished=[],
 	)
@@ -92,7 +91,6 @@ def env(monkeypatch):
 		settings,
 		"get_config",
 		lambda: types.SimpleNamespace(
-			skip_users=state.skip_users,
 			skip_request_paths=[],
 			pyinstrument_sampler_interval_ms=2.5,
 		),
@@ -165,14 +163,6 @@ class TestBeforeRequest:
 	def test_requests_made_by_the_analyze_pipeline_are_not_recorded(self, env):
 		env.store.active["alice@example.com"] = "s1"
 		env.local.optimus_analyzing = True
-
-		hc.before_request()
-
-		assert env.recorded == []
-
-	def test_skip_listed_user_is_not_recorded(self, env):
-		env.store.active["alice@example.com"] = "s1"
-		env.skip_users = ["alice@example.com"]
 
 		hc.before_request()
 
@@ -424,13 +414,6 @@ class TestBeforeJob:
 		self._job(env, {"_profiler_session_id": "s1"})
 
 		assert env.bg_started == [("s1", "app.tasks.sync")]
-		assert env.recorded == []
-
-	def test_skip_listed_user_job_is_not_recorded(self, env):
-		env.skip_users = ["alice@example.com"]
-
-		self._job(env, {"_profiler_session_id": "s1"})
-
 		assert env.recorded == []
 
 	@pytest.mark.parametrize("draining", [False, True])

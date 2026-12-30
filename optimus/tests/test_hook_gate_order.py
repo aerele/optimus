@@ -17,7 +17,7 @@ frappe = hc.frappe
 
 @pytest.fixture
 def reads(env, monkeypatch):  # noqa: F811
-	"""Count settings reads; both the enabled check and the skip-user read count."""
+	"""Count settings reads; both the enabled check and any config read count."""
 	counter = {"settings": 0}
 	enabled = settings.is_enabled
 	config = settings.get_config

@@ -434,6 +434,15 @@ def test_a_cached_payload_with_an_unknown_key_is_used_without_a_db_read(monkeypa
 	assert reads == []
 
 
+def test_a_config_cached_before_skip_users_was_removed_is_ignored(monkeypatch):
+	from optimus import redis_schema
+
+	old = {**dataclasses.asdict(settings.OptimusConfig()), "skip_users": ("bot@example.com",)}
+	reads = _settings_cache(monkeypatch, redis_schema.wrap_value(old, version=2))
+	settings.get_config()
+	assert "db" in reads
+
+
 def test_an_old_release_envelope_is_ignored_not_crashed_on(monkeypatch):
 	from optimus import redis_schema
 

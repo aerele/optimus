@@ -151,7 +151,6 @@ def _before_job_env(monkeypatch):
 	monkeypatch.setattr(frappe, "session", types.SimpleNamespace(user="a@b.c"), raising=False)
 	monkeypatch.setattr(frappe, "log_error", lambda **kw: None, raising=False)
 	monkeypatch.setattr(frappe, "recorder", types.SimpleNamespace(record=lambda **kw: None), raising=False)
-	monkeypatch.setattr(hc, "_should_skip_user", lambda user: False)
 	monkeypatch.setattr(hc, "_track_bg_job_started", lambda *a: None)
 	monkeypatch.setattr(sess, "get_active_session_for", lambda user: "SESS")
 	monkeypatch.setattr(sess, "get_session_meta", lambda s: {"capture_python_tree": False})
