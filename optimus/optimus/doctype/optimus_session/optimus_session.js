@@ -65,7 +65,7 @@ function optimus_fmt_ms(ms, decimals) {
 // A background completion must not discard edits typed while it was running.
 function _reload_clean_form(frm) {
 	if (frm.is_dirty && frm.is_dirty()) {
-		frappe.show_alert({message: __("Background results are saved. Your unsaved edits were kept; reload after saving or discarding them."), indicator: "orange"});
+		frappe.show_alert({message: __("This session changed on the server. Your unsaved edits are still on this page. Copy them, then reload the form."), indicator: "orange"});
 		return;
 	}
 	frm.reload_doc();
@@ -735,7 +735,7 @@ function render_phase2_button(frm) {
 							),
 							indicator: "blue",
 						});
-						frm.reload_doc();
+						_reload_clean_form(frm);
 					},
 				});
 			},
@@ -843,7 +843,7 @@ function render_phase2_button(frm) {
 								: __("Line profiling flag was already clear; {0} rows marked Failed.", [msg.rows_marked_failed || 0]),
 							indicator: "blue",
 						});
-						frm.reload_doc();
+						_reload_clean_form(frm);
 					},
 				});
 			}
@@ -1457,7 +1457,7 @@ function render_drain_progress(frm) {
 				if (d.status && d.status !== "Capturing Background Jobs") {
 					stop();
 					_drain_banner(frm, null);
-					frm.reload_doc();
+					_reload_clean_form(frm);
 					return;
 				}
 				const n = d.pending != null ? d.pending : 0;

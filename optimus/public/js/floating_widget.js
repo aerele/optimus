@@ -665,7 +665,7 @@
 			widget.setAttribute("data-session-uuid", data.session_uuid || "");
 		}
 		frappe.show_alert({
-			message: __("Profiler started: {0}", [data.title]),
+			message: fillTemplate(__("Profiler started: {0}"), [data.title]),
 			indicator: "green",
 		});
 	}
