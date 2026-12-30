@@ -1272,6 +1272,10 @@ def _strip_doctype_suffix(fn: str) -> str:
 	return _DOCTYPE_SUFFIX_RE.sub("", fn or "")
 
 
+# One slow call-tree branch: the type only says whether a doc event ran it.
+_HOT_PATH_TYPES = frozenset({"Slow Hot Path", "Hook Bottleneck"})
+
+
 def _pin_slow_hot_path_to_related_hot_line(findings, *, file_cache: dict | None = None) -> None:
 	"""Show a related finding's source line inside the deepest user-code frame.
 
@@ -1337,7 +1341,7 @@ def _pin_slow_hot_path_to_related_hot_line(findings, *, file_cache: dict | None 
 			}
 
 	for f in findings:
-		if (f.get("finding_type") or "") != "Slow Hot Path":
+		if (f.get("finding_type") or "") not in _HOT_PATH_TYPES:
 			continue
 		af = f.get("action_ref")
 		if af in (None, ""):
@@ -1394,7 +1398,7 @@ def _pin_slow_hot_path_to_related_hot_line(findings, *, file_cache: dict | None 
 
 
 def _expand_self_time_snippets(findings, *, file_cache: dict | None = None) -> None:
-	"""For self-time Slow Hot Path findings with no deeper user-code frame (empty
+	"""For self-time hot path findings with no deeper user-code frame (empty
 	``drilldown_chain``) that were NOT pinned to a related hot line, narrow the
 	snippet to the function's signature line and flag it ``self_time_no_pinpoint``
 	(a compute-only leaf where sampling genuinely can't pinpoint a line, so the
@@ -1403,7 +1407,7 @@ def _expand_self_time_snippets(findings, *, file_cache: dict | None = None) -> N
 	Runs after ``_pin_slow_hot_path_to_related_hot_line`` and mutates findings in
 	place; acts only on the empty-``drilldown_chain`` case."""
 	for finding in findings or []:
-		if (finding.get("finding_type") or "") != "Slow Hot Path":
+		if (finding.get("finding_type") or "") not in _HOT_PATH_TYPES:
 			continue
 		detail = finding.get("technical_detail") or {}
 		# Only when a chain was attempted AND came back empty (no deeper frame).

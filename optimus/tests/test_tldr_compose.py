@@ -122,8 +122,8 @@ class TestHeadlineByCategory:
 		)
 		tldr = renderer._compose_tldr([f], _doc())
 		head = str(tldr["headline_markup"])
-		assert "doc-event hook" in head
-		assert "slowest hook" in head
+		assert "inside a doc event handler" in head
+		assert "the slowest one in this session" in head
 		assert "looped_validate" in head
 
 	def test_slow_query_branch(self):

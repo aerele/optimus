@@ -10,7 +10,7 @@ underneath it.
 
 Findings emitted:
   - Slow Hot Path (F1): subtree consumes >25% of action wall time AND >200ms
-  - Hook Bottleneck (F3): same as F1, but the subtree root is a doc-event hook
+  - Hook Bottleneck (F3): same as F1, but the function ran as part of a doc event
   - Repeated Hot Frame (F2): same redacted frame in ≥3 actions, ≥500ms total
 
 Aggregates:
@@ -1021,6 +1021,31 @@ def _emit_per_action_findings(
 	return findings
 
 
+# The Frappe files whose ``run_method`` calls are doc events. ``run_method`` also serves form
+# buttons, REST calls, onload and print, which are not.
+_DOC_EVENT_CALLERS = tuple(
+	f"/frappe/model/{name}.py" for name in ("document", "naming", "delete_doc", "rename_doc")
+)
+
+
+def _in_doc_event(chain: list) -> bool:
+	"""True when Frappe's save, submit, naming, delete or rename code called a ``run_method``
+	in ``chain`` (outermost frame first)."""
+	caller = ""
+	for node in chain:
+		function = node.get("function") or ""
+		path = "/" + (node.get("filename") or "").replace("\\", "/").lstrip("/")
+		if "Document.run_method" in function:  # the dotted form of the name
+			return True
+		if function == "run_method":
+			if path.endswith("/frappe/recorder.py"):
+				continue  # Frappe 16's recorder wraps run_method; the real caller is above it
+			if path.endswith("/frappe/model/document.py") and caller.endswith(_DOC_EVENT_CALLERS):
+				return True
+		caller = path
+	return False
+
+
 def _walk_for_findings(
 	node: dict,
 	parent_chain: list,
@@ -1077,11 +1102,7 @@ def _walk_for_findings(
 			and (largest_sql.get("cumulative_ms", 0) / cumulative) >= SQL_DOMINANCE_SUPPRESSION_PCT
 		)
 		if not sql_dominates:
-			# Hook detection: any ancestor frame is Document.run_method?
-			is_hook = any(
-				"Document.run_method" in (p.get("function") or "")
-				for p in parent_chain
-			)
+			is_hook = _in_doc_event(parent_chain)
 			severity = (
 				"High" if (
 					# Relative + absolute dominance (the original rule):
@@ -1136,12 +1157,13 @@ def _walk_for_findings(
 				findings.append({
 					"finding_type": "Hook Bottleneck",
 					"severity": severity,
-					"title": f"In {_label_for_title}, the {fn_name} hook consumed {dur(impact_ms)}",
+					"title": f"In {_label_for_title}, the doc event handler {fn_name} took {dur(impact_ms)}",
 					"customer_description": (
-						f"During *{_label_for_title}*, the **{fn_name}** doc-event hook "
-						f"consumed {pct_str} of its wall time ({dur(impact_ms)}). "
-						"Hook functions run on every save/submit optimizing this "
-						"would speed up every similar action across your site."
+						f"During *{_label_for_title}*, **{fn_name}** ran as part of a doc event "
+						f"and took {pct_str} of the wall time ({dur(impact_ms)}). Doc events are "
+						"the DocType's own methods and the app hooks that Frappe runs when a "
+						"document is saved, submitted, renamed or deleted, so faster code here "
+						"helps every action of this kind."
 					),
 					"technical_detail_json": json.dumps({
 						"function": fn_name,
