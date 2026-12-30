@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.229] - 2026-12-31
+
+### Fixed
+
+- Recording no longer stops after 10 minutes when the recorded code switches to another user.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
