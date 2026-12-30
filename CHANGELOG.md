@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.221] - 2026-12-30
+
+### Changed
+
+- Optimus no longer sends a temperature setting to the Anthropic provider, because newer Claude models refuse it. Models that accept it, including the default model, now use the provider's default temperature instead of 0.1.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
