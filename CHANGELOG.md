@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.237] - 2026-12-31
+
+### Fixed
+
+- When the database refuses to explain recorded queries, the report now says at the top how many, and no longer says that all is well. Before, it looked as if no query had a problem.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

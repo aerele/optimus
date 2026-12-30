@@ -49,6 +49,7 @@ from optimus.analyzers import (
 from optimus.analyzers.base import (
 	_DUR_SEP,
 	INDEX_FINDING_TYPES,
+	MISSING_DATA_PREFIX,
 	SEVERITY_ORDER,
 	UNKNOWN_SEVERITY_RANK,
 	AnalyzeContext,
@@ -1772,6 +1773,8 @@ def _enrich_recordings(recordings: list[dict]) -> list[str]:
 	except Exception:
 		throttle_sleep_s = 0.005
 	explains_issued = 0
+	plans_needed = 0  # different queries that need a plan, also those the shared cache answers
+	explain_errors: Counter = Counter()  # exception type -> queries the database would not explain
 	# Cache EXPLAIN results by normalized query shape so we don't re-run
 	# EXPLAIN on the same query hundreds of times within a single session.
 	# This is the in-memory first tier; the second tier is the
@@ -1874,6 +1877,7 @@ def _enrich_recordings(recordings: list[dict]) -> list[str]:
 				call["explain_result"] = explain_cache[cache_key]
 				continue
 
+			plans_needed += 1
 			# Second tier: cross-session frappe.cache with TTL. Two
 			# analyze runs on a stable schema will hit this cache.
 			# v0.12.17: explain_cache is the fourth value migrated to
@@ -1894,6 +1898,8 @@ def _enrich_recordings(recordings: list[dict]) -> list[str]:
 				# dicts (run_explain returns ok=False / empty tables on failure,
 				# so the stored shape matches the old empty-list-on-error path).
 				plan = get_dialect().run_explain(call["query"])
+				if not plan.ok and not plan.reason:
+					explain_errors[plan.error or "unreadable plan"] += 1
 				if plan.reason:
 					call["explain_warning"] = plan.reason
 					if plan.reason not in warnings:
@@ -1901,7 +1907,8 @@ def _enrich_recordings(recordings: list[dict]) -> list[str]:
 				result = [asdict(t) for t in plan.tables]
 				call["explain_result"] = result
 				_cap_explain_cache(explain_cache, cache_key, result)
-				if use_shared_cache:
+				# A failed EXPLAIN is remembered for this run only.
+				if use_shared_cache and plan.ok:
 					try:
 						frappe.cache.set_value(
 							shared_key,
@@ -1910,7 +1917,8 @@ def _enrich_recordings(recordings: list[dict]) -> list[str]:
 						)
 					except Exception:
 						pass  # shared cache is best-effort
-			except Exception:
+			except Exception as exc:
+				explain_errors[type(exc).__name__] += 1
 				call["explain_result"] = []
 				_cap_explain_cache(explain_cache, cache_key, [])
 
@@ -1936,6 +1944,19 @@ def _enrich_recordings(recordings: list[dict]) -> list[str]:
 		except Exception:
 			pass
 		_separate_masked_calls(recording)
+
+	if explain_errors:
+		failed = sum(explain_errors.values())
+		kinds = ", ".join(f"{kind} x{count}" for kind, count in explain_errors.most_common(3))
+		warnings.append(
+			f"{MISSING_DATA_PREFIX}The database could not explain {failed} of {plans_needed} different queries ({kinds}). "
+			"Findings that need a query plan, such as full table scans, can be missing for them. "
+			"Some refusals are normal, for example for a temporary table that no longer exists."
+		)
+		safe_call.log_error_line(
+			f"optimus: EXPLAIN failed for {failed} of {plans_needed} queries ({kinds})",
+			dedupe_key="EXPLAIN failed",
+		)
 
 	if truncated_queries:
 		pct = (
@@ -3673,7 +3694,9 @@ def _build_summary_html(
 				f"{dur(slowest_ms)}."
 			)
 
-	if not findings:
+	# With data missing, nothing shows that the flow is fine, so the reassurance is left out.
+	incomplete = any(w.startswith(MISSING_DATA_PREFIX) for w in context.warnings)
+	if not findings and not incomplete:
 		# Two-bullet reassurance (was one block of two <p>s pre-v0.7.x).
 		parts.append(
 			"We checked your flow for the usual culprits - "
@@ -3692,7 +3715,7 @@ def _build_summary_html(
 			"Try running the profiler again with a larger dataset for "
 			"more insight."
 		)
-	else:
+	elif findings:
 		total_issues = high + medium + low
 		bits = []
 		if high:

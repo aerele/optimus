@@ -42,6 +42,9 @@ TAB_TABLE_RE = re.compile(r"tab[A-Za-z0-9 _\-]+")
 SEVERITY_ORDER: dict[str, int] = {"High": 0, "Medium": 1, "Low": 2}
 # Where a missing or unrecognised severity sorts: after every known one.
 UNKNOWN_SEVERITY_RANK: int = len(SEVERITY_ORDER)
+# Start of an analyzer warning that says some data is missing. The report shows these
+# warnings at the top, without the prefix; the other warnings are only stored.
+MISSING_DATA_PREFIX = "Missing data: "
 
 
 def row_get(row, key, default=None):

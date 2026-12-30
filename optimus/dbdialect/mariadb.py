@@ -92,8 +92,8 @@ class MariaDBDialect(Dialect):
 			# Recorded SQL, guarded above against compound statements; EXPLAIN cannot bind SQL as a value.
 			# nosemgrep: frappe-sql-format-injection
 			rows = frappe.db.sql(f"EXPLAIN {query}", as_dict=True) or []
-		except Exception:
-			return NormalizedPlan(ok=False, tables=[], raw=[])
+		except Exception as exc:
+			return NormalizedPlan(ok=False, tables=[], raw=[], error=type(exc).__name__)
 		return NormalizedPlan(
 			ok=True, tables=[self._row_to_plan_table(r) for r in rows], raw=rows
 		)

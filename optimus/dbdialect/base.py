@@ -96,6 +96,7 @@ class NormalizedPlan:
 	ok: bool = True                              # False → EXPLAIN failed/unsupported; analyzers skip
 	raw: object = None                           # full raw EXPLAIN output for the report
 	reason: str = ""                             # safe, query-free explanation when declined
+	error: str = ""                              # exception type when the database refused the EXPLAIN
 
 
 def prepare_explain_query(query: str) -> str:
