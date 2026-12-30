@@ -263,10 +263,10 @@ def _render_phase2_diff_table(diff_rows: list[dict], threshold_ms: float = DEFAU
 		html.append(
 			f"<tr{tr_cls}>"
 			f"<td>{_e(status)}</td>"
-			f'<td class="num">{_fmt(row.get("prev_lineno"))}</td>'
-			f'<td class="num">{_fmt(row.get("curr_lineno"))}</td>'
-			f'<td class="num">{_fmt_ms_cell(row.get("prev_ms"))}</td>'
-			f'<td class="num">{_fmt_ms_cell(row.get("curr_ms"))}</td>'
+			f'<td class="num">{_fmt(row.get("lineno_old"))}</td>'
+			f'<td class="num">{_fmt(row.get("lineno_new"))}</td>'
+			f'<td class="num">{_fmt_ms_cell(row.get("ms_old"))}</td>'
+			f'<td class="num">{_fmt_ms_cell(row.get("ms_new"))}</td>'
 			f'<td class="num">{_fmt_delta_cell(delta)}</td>'
 			f'<td class="src">{source_cell}</td>'
 			"</tr>"
