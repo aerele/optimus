@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.206] - 2026-12-30
+
+### Changed
+
+- A slow document event is now reported as Hook Bottleneck. This covers a DocType's own methods, such as `validate`, and the hooks that apps add. The title names the slow function, which can be the handler or a function it calls. Before, these were reported as Slow Hot Path, so counts by type can differ from older reports.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

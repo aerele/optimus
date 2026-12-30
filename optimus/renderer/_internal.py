@@ -1628,7 +1628,7 @@ def _category_for(finding_type: str | None) -> str:
 _ACTION_VERB_FOR_FINDING_TYPE: dict[str, str] = {
 	"N+1 Query": "Eliminate the N+1 query",
 	"Framework N+1": "Eliminate the N+1 query (framework code)",
-	"Hook Bottleneck": "Speed up the doc-event hook",
+	"Hook Bottleneck": "Speed up the slow code in this doc event",
 	"Slow Hot Path": "Optimise the hot call path",
 	"Hot Line": "Tune the single hottest line",
 	"Missing Index": "Add a database index",
@@ -2033,8 +2033,8 @@ def _compose_tldr(
 			).format(impact=impact_html, upto=_upto, n=_loop_n, spread=_spread)
 	elif category == "slow_hook":
 		headline = Markup(
-			"<span class=\"hot\">{impact}</span> is spent inside a "
-			"doc-event hook the slowest hook this session. {title}"
+			"<span class=\"hot\">{impact}</span> is spent in a function that "
+			"ran during a doc event, the slowest one in this session. {title}"
 		).format(impact=impact_html, title=title)
 	elif category in ("slow_query", "missing_index", "full_table_scan"):
 		headline = Markup(
