@@ -368,3 +368,16 @@ def test_conf_int_reads_positive_ints_and_defaults_the_rest(monkeypatch, value, 
 
 	monkeypatch.setattr(frappe, "conf", {"some_cap": value}, raising=False)
 	assert settings.conf_int("some_cap", 50) == expected
+
+
+@pytest.mark.parametrize("value", [0, "0", -3, None, ""])
+def test_conf_int_logs_nothing_for_a_number_it_does_not_use(monkeypatch, value):
+	import frappe
+
+	from optimus import safe_call
+
+	lines = []
+	monkeypatch.setattr(safe_call, "log_error_line", lambda *a, **k: lines.append(a))
+	monkeypatch.setattr(frappe, "conf", {"some_cap": value}, raising=False)
+
+	assert settings.conf_int("some_cap", 50) == 50 and lines == []

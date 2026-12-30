@@ -604,12 +604,21 @@ def _site_conf_fallback(key: str) -> int | None:
 
 
 def conf_int(key: str, default: int) -> int:
-	"""Read a positive int from site_config, accepting a string value such as "500"."""
+	"""Read a positive int from site_config, accepting a string value such as "500". A value
+	that is not a number is logged, at most once an hour."""
 	import frappe
 
 	try:
 		value = int(frappe.conf.get(key) or 0)
-	except (TypeError, ValueError, OverflowError, AttributeError):
+	except AttributeError:
+		return default
+	except (TypeError, ValueError, OverflowError):
+		from optimus import safe_call
+
+		safe_call.log_error_line(
+			f"optimus: the site config value of {key} is not a number; the default is used",
+			dedupe_seconds=3600,
+		)
 		return default
 	return value if value > 0 else default
 

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import frappe
 import pytest
 
-from optimus import analyze, settings
+from optimus import analyze, safe_call, settings
 from optimus.dbdialect.base import NormalizedPlan, PlanTable
 
 _TTL_KEY = "optimus_explain_cache_ttl_seconds"
@@ -132,3 +132,17 @@ def test_a_failed_explain_is_not_retried_in_the_same_run(env):
 	query = "SELECT name FROM `tabGL Entry` WHERE remarks = 'x'"
 	assert env.run(_failed, query, query) == [[], []]
 	assert len(env.explained) == 1
+
+
+def test_a_ttl_that_is_not_a_number_leaves_the_shared_cache_off_and_is_logged_once(env, monkeypatch):
+	lines = []
+	monkeypatch.setattr(safe_call, "_RECENT_LINES", {})
+	monkeypatch.setattr(frappe, "logger", lambda name=None: SimpleNamespace(error=lines.append), raising=False)
+	env.conf[_TTL_KEY] = "1h"
+	query = "SELECT name FROM `tabGL Entry` WHERE remarks = 'x'"
+
+	env.run(_scan, query)
+	env.run(_scan, query)
+
+	assert env.explained and set(env.cache) == set()
+	assert lines == [f"optimus: the site config value of {_TTL_KEY} is not a number; the default is used"]

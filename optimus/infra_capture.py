@@ -46,6 +46,10 @@ _EXPECTED_KEYS = (
 # time snapshot() runs so subsequent calls return real values.
 _cpu_primed = False
 
+# The queue depth is read inside a recorded request, so a hung queue Redis may not hold it.
+_QUEUE_TIMEOUTS = {"socket_timeout": 0.5, "socket_connect_timeout": 0.5}
+_queue_clients: dict = {}
+
 
 def snapshot() -> dict:
     """Point-in-time dict of all Balanced-tier infra metrics (~0.8ms). Every key
@@ -177,25 +181,68 @@ def _read_redis(out: dict) -> None:
         out["redis_instantaneous_ops_per_sec"] = int(ops)
 
 
+def _queue_client():
+	"""This process's own client of the queue Redis, with short timeouts and no retry. Frappe's
+	shared one (``get_redis_conn``) has no timeout, not even on the ping that makes it; the
+	settings and the login here are the ones it uses."""
+	from redis import Redis
+
+	conf = frappe.conf
+	username = password = None
+	if conf.get("use_rq_auth"):
+		from frappe.utils import get_bench_id
+
+		username, password = conf.get("rq_username") or get_bench_id(), conf.get("rq_password")
+	elif os.environ.get("RQ_ADMIN_PASWORD"):
+		username, password = "default", os.environ["RQ_ADMIN_PASWORD"]
+	sentinel = conf.get("redis_queue_sentinel_enabled")
+	where = conf.get("redis_queue_sentinels" if sentinel else "redis_queue")
+	key = (bool(sentinel), str(where), username, password)
+	client = _queue_clients.get(key)
+	if client is None:
+		client = _queue_clients[key] = (
+			_sentinel_master(conf, username, password) if sentinel
+			else Redis.from_url(where, username=username, password=password, **_QUEUE_TIMEOUTS)
+		)
+	return client
+
+
+def _sentinel_master(conf, username, password):
+	"""The queue's master behind Redis Sentinel, under the same limits."""
+	from redis.backoff import NoBackoff
+	from redis.retry import Retry
+	from redis.sentinel import Sentinel
+
+	sentinel_kwargs = {**_QUEUE_TIMEOUTS, "retry": Retry(NoBackoff(), 0)}
+	for name in ("username", "password"):
+		if conf.get(f"redis_queue_sentinel_{name}"):
+			sentinel_kwargs[name] = conf.get(f"redis_queue_sentinel_{name}")
+	sentinel = Sentinel(
+		[tuple(node.split(":")) for node in conf.get("redis_queue_sentinels", [])],
+		sentinel_kwargs=sentinel_kwargs,
+		username=conf.get("redis_queue_master_username", username),
+		password=conf.get("redis_queue_master_password", password),
+		**_QUEUE_TIMEOUTS,
+	)
+	return sentinel.master_for(conf.get("redis_queue_master_service"))
+
+
 def _read_rq(out: dict) -> None:
-    """Queue depths from the queue Redis, under this bench's queue names.
+	"""Queue depths from the queue Redis, under this bench's queue names, over
+	``_queue_client``: the first failure or timeout gives up.
+	"""
+	from frappe.utils import background_jobs
+	from rq import Queue
 
-    This runs inside the user's request and ``get_redis_conn`` retries 5 times with 1 s
-    waits, so the undecorated function is called and the first failure gives up.
-    """
-    from frappe.utils import background_jobs
-    from rq import Queue
+	def _read() -> None:
+		connection = _queue_client()
+		for name in ("default", "short", "long"):
+			queue = Queue(background_jobs.generate_qname(name), connection=connection)
+			out[f"rq_queue_{name}"] = int(queue.count)
 
-    def _read() -> None:
-        connect = background_jobs.get_redis_conn
-        connection = getattr(connect, "__wrapped__", connect)()
-        for name in ("default", "short", "long"):
-            queue = Queue(background_jobs.generate_qname(name), connection=connection)
-            out[f"rq_queue_{name}"] = int(queue.count)
+	def _report(error_type: str) -> None:
+		safe_call.log_error_line(
+			f"optimus: could not read the background queue depth ({error_type})", dedupe_seconds=3600
+		)
 
-    def _report(error_type: str) -> None:
-        safe_call.log_error_line(
-            f"optimus: could not read the background queue depth ({error_type})", dedupe_seconds=3600
-        )
-
-    safe_call.best_effort(_read, None, on_error=_report)
+	safe_call.best_effort(_read, None, on_error=_report)

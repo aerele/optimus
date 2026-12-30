@@ -365,13 +365,14 @@ def test_infra_timeline_synthetic_only_as_last_resort():
 # ---------------------------------------------------------------------------
 
 
+# Each value is below the default, and the metric lies between the two: only the setting gives the finding.
 @pytest.mark.parametrize(
     "key, value, infra, finding_type",
     [
-        ("optimus_infra_cpu_high_pct", "90", {"sys_cpu_percent": 97}, "Resource Contention"),
-        ("optimus_infra_swap_warn_mb", "300", {"sys_swap_used_bytes": 900_000_000}, "Memory Pressure"),
-        ("optimus_infra_rq_backlog_warn", "20", {"rq_queue_default": 80}, "Background Queue Backlog"),
-        ("optimus_infra_db_pool_high_ratio", "0.8", {"db_threads_connected": 95, "db_max_connections": 100},
+        ("optimus_infra_cpu_high_pct", "50", {"sys_cpu_percent": 70}, "Resource Contention"),
+        ("optimus_infra_swap_warn_mb", "50", {"sys_swap_used_bytes": 70_000_000}, "Memory Pressure"),
+        ("optimus_infra_rq_backlog_warn", "20", {"rq_queue_default": 30}, "Background Queue Backlog"),
+        ("optimus_infra_db_pool_high_ratio", "0.5", {"db_threads_connected": 60, "db_max_connections": 100},
          "DB Pool Saturation"),
     ],
 )
