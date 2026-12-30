@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.231] - 2026-12-31
+
+### Fixed
+
+- A slow Stop can no longer end a newer session that was started in another tab.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
