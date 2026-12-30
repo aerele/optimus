@@ -91,3 +91,83 @@ def test_bg_job_line_capture_end_to_end(lp_env):
 	key = (os.path.basename(results[0]["file"]), "bg_recheck_users")
 	assert key in index, f"drilldown index missing {key}; keys={list(index)}"
 	assert index[key].get("lineno")
+
+
+@pytest.fixture
+def flow(lp_env, monkeypatch):
+	"""A recorded request and its jobs, queued through the real enqueue wrapper."""
+	import frappe.utils
+
+	import optimus
+
+	queued = []
+	background_jobs = types.ModuleType("frappe.utils.background_jobs")
+	background_jobs.enqueue = lambda method, **kwargs: queued.append(kwargs)
+	monkeypatch.setitem(sys.modules, "frappe.utils.background_jobs", background_jobs)
+	monkeypatch.setattr(frappe.utils, "background_jobs", background_jobs, raising=False)
+	monkeypatch.setattr(frappe, "enqueue", None, raising=False)
+	monkeypatch.setattr(frappe, "conf", {"optimus_phase2_overhead_budget_seconds": 0}, raising=False)
+	monkeypatch.setattr(optimus, "_outside_user_flow", lambda *a: False)
+	monkeypatch.setattr(lp_hooks.hooks_callbacks, "_should_skip_request", lambda: False)
+	optimus._patch_enqueue()
+	cap.start_line_profile_pass(
+		session_uuid="sess-1", run_uuid="run-abc", user=lp_env.user,
+		picks=[{"dotted_path": "ugly_hot.bg_recheck_users", "source": "curated"}],
+	)
+	import ugly_hot
+
+	def work(switch_to):
+		ugly_hot.bg_recheck_users()
+		if switch_to:
+			frappe.session.user = switch_to
+		background_jobs.enqueue("ugly_hot.bg_recheck_users")
+		return queued[-1]
+
+	def request(switch_to=None):
+		"""Serve a request that queues a job. Returns the job's kwargs."""
+		frappe.session.user = lp_env.user
+		frappe.local = types.SimpleNamespace(cache={})
+		lp_hooks.before_request_line_profile()
+		job_kwargs = work(switch_to)
+		lp_hooks.after_request_line_profile()
+		return job_kwargs
+
+	def job(job_kwargs, user, switch_to=None):
+		"""Run a queued job as ``user``. Returns the kwargs of the job that it queues."""
+		frappe.session.user = user
+		frappe.local = types.SimpleNamespace(cache={})
+		lp_hooks.before_job_line_profile(method="m", kwargs=job_kwargs)
+		assert job_kwargs == {}  # the marker never reaches the method
+		child_kwargs = work(switch_to)
+		lp_hooks.after_job_line_profile(method="m", kwargs=job_kwargs)
+		return child_kwargs
+
+	def traced_calls():
+		lines = [r for batch in cap.read_all_samples("run-abc") for r in batch if r["lineno"] == 4]
+		return sum(r["hits"] for r in lines) // 20000
+
+	return types.SimpleNamespace(request=request, job=job, traced_calls=traced_calls, user=lp_env.user)
+
+
+def test_job_queued_after_a_user_switch_is_line_profiled(flow):
+	job_kwargs = flow.request(switch_to="Administrator")
+	flow.job(job_kwargs, user="Administrator")
+	assert flow.traced_calls() == 2  # the request and the job
+
+
+def test_job_of_a_traced_job_is_line_profiled_after_a_user_switch(flow):
+	child_kwargs = flow.job(flow.request(), user=flow.user, switch_to="Administrator")
+	flow.job(child_kwargs, user="Administrator")
+	assert flow.traced_calls() == 3
+
+
+def test_job_queued_by_the_recording_user_keeps_the_plain_marker(flow):
+	# Workers that still run the older code understand this form.
+	assert flow.request() == {"_lp_session_id": "run-abc"}
+
+
+def test_job_queued_after_a_user_switch_is_not_traced_after_stop(flow):
+	job_kwargs = flow.request(switch_to="Administrator")
+	cap.stop_line_profile_pass("run-abc", flow.user)
+	flow.job(job_kwargs, user="Administrator")
+	assert flow.traced_calls() == 1  # only the request

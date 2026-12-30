@@ -39,7 +39,7 @@ def env(fake_frappe, monkeypatch):  # noqa: F811
 	fake_bg.enqueue = original
 	_reset_profiler_modules()
 	lp = types.ModuleType("optimus.line_profile.capture")
-	lp.is_active = lambda user: "lp-run-1"  # phase 2 is armed for the user
+	lp.is_active = lp.job_marker = lambda user: "lp-run-1"  # phase 2 is armed for the user
 	monkeypatch.setitem(sys.modules, "optimus.line_profile.capture", lp)
 	pkg = types.ModuleType("optimus.line_profile")
 	pkg.capture = lp

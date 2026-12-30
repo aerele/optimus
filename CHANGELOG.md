@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.227] - 2026-12-31
+
+### Fixed
+
+- A background job queued after a traced request or job switched to another user (not Guest) is now line profiled as part of the run.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
