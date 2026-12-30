@@ -238,6 +238,16 @@ class TestSamplesMatchTheirFunction:
 	def test_an_enclosing_pick_and_its_closure_each_keep_their_own_time(self):
 		assert self._totals([_timed(1, 2, 1000), _timed(2, 3, 900_000)]) == [1.0, 900.0]
 
+	def test_two_picks_of_one_inherited_function_give_one_result(self):
+		# Both resolve to Base.run; a result each would count its time twice and report a class that never ran.
+		lines = [(2, "def run(self):"), (3, "pass")]
+		picks = [_pick("m.ChildA.run", "/p/m.py", lines), _pick("m.ChildB.run", "/p/m.py", lines)]
+
+		results = capture.aggregate_samples([[_timed(2, 3, 900_000, qualname="Base.run")]], picks)
+
+		assert [r["dotted_path"] for r in results] == ["m.ChildA.run"]
+		assert sum(line["total_ms"] for line in results[0]["lines"]) == 900.0
+
 	def test_the_same_line_of_another_file_does_not_count(self):
 		assert self._totals([_timed(2, 3, 900_000, file="/p/other.py")]) == [0.0, 0.0]
 

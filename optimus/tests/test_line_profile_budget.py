@@ -11,6 +11,7 @@ enable, so line_profiler's process-global manager can't desync across tests).
 """
 
 import json
+import pickle
 import subprocess
 import sys
 import time
@@ -21,6 +22,7 @@ from pathlib import Path
 import frappe
 import pytest
 
+from optimus import safe_call
 from optimus.line_profile import capture as cap
 from optimus.line_profile import hooks as lp_hooks
 
@@ -35,8 +37,13 @@ class FakeCache:
 	def get_value(self, k):
 		return self.store.get(k)
 
-	def set_value(self, k, v, expires_in_sec=None):
-		self.store[k] = v
+	def make_key(self, k):
+		return k
+
+	def set(self, k, v, ex=None):
+		"""The raw write, which raises when Redis is down (``set_value`` would hide that)."""
+		self.store[k] = pickle.loads(v)
+		self.expires_in_sec = ex
 
 	def delete_value(self, k):
 		self.store.pop(k, None)
@@ -162,10 +169,9 @@ _SITE = ContextVar("optimus_test_site")
 class SiteBoundCache(FakeCache):
 	"""Like Frappe's cache: a write needs the request's context, and records its expiry."""
 
-	def set_value(self, k, v, expires_in_sec=None):
+	def set(self, k, v, ex=None):
 		_SITE.get()  # LookupError on a thread that did not copy the request's context
-		super().set_value(k, v)
-		self.expires_in_sec = expires_in_sec
+		super().set(k, v, ex=ex)
 
 
 def test_the_watchdog_thread_marks_the_run_in_the_requests_context(env):
@@ -179,6 +185,26 @@ def test_the_watchdog_thread_marks_the_run_in_the_requests_context(env):
 
 	assert cap.budget_was_hit("r4") is True
 	assert cache.expires_in_sec == cap.DATA_TTL_SECONDS  # the flag outlives the run's other data
+
+
+class DownCache(FakeCache):
+	def set(self, k, v, ex=None):
+		raise ConnectionError("redis is down")
+
+
+def test_a_budget_flag_that_cannot_be_written_is_logged_once(env):
+	lines = []
+	env.monkeypatch.setattr(safe_call, "_RECENT_LINES", {})
+	env.monkeypatch.setattr(frappe, "logger", lambda name=None: types.SimpleNamespace(error=lines.append), raising=False)
+	env.monkeypatch.setattr(frappe, "cache", DownCache(), raising=False)
+
+	cap.mark_budget_hit("r5")
+	cap.mark_budget_hit("r6")
+
+	assert lines == [
+		"optimus: line profiling run r5 stopped tracing at its time budget, but that could not be recorded "
+		"(ConnectionError); its report will not say the line data is partial"
+	]
 
 
 _REAL_WRAPPER_SCRIPT = r"""

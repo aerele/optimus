@@ -354,7 +354,8 @@ def aggregate_samples(samples: list[list[dict]], picks: list[dict]) -> list[dict
 	picked function with source captured at start time
 	``{dotted_path, qualname, file, first_lineno, source_lines: [{lineno, content}]}``.
 
-	Returns the analyzer's ``results_json`` shape (one entry per pick) with
+	Returns the analyzer's ``results_json`` shape (one entry per picked function:
+	picks of one function, say through two subclasses, give one entry under the first) with
 	per-line ``hits``, ``total_ms``, ``per_hit_us`` and ``content_hash``.
 	Samples that match no pick are silently dropped, as are lines no longer in
 	the pick's captured source (the start-time source is authoritative).
@@ -378,8 +379,12 @@ def aggregate_samples(samples: list[list[dict]], picks: list[dict]) -> list[dict
 				entry["total_us"] += int(record.get("total_us") or 0)
 
 	results = []
+	folded: set[tuple[str, int]] = set()
 	for pick in picks:
 		file_path = pick["file"]
+		if (file_path, pick["first_lineno"]) in folded:
+			continue
+		folded.add((file_path, pick["first_lineno"]))
 		qualname = pick["qualname"]
 		# None: a batch stored by 0.12.197, which has no first line.
 		first_linenos = (pick["first_lineno"], None)
@@ -970,20 +975,32 @@ def disengage_monitoring() -> None:
 
 def mark_budget_hit(run_uuid: str) -> None:
 	"""Record that this run's profiling was cut short by the overhead budget,
-	so analyze can flag the line data as partial. Best-effort."""
+	so analyze can flag the line data as partial. Best-effort; a failed write is logged."""
 	if not _FRAPPE_AVAILABLE or not run_uuid:
 		return
+	from optimus import safe_call
 	from optimus.ai_fix import _InterruptGuard
 
 	guard = _InterruptGuard(base=True)
+	failure = None
 	try:
 		with guard:
-			frappe.cache.set_value(_redis_keys.lp_budget_hit(run_uuid), "1", expires_in_sec=DATA_TTL_SECONDS)
-	except Exception:
-		pass
+			# set_value hides a lost connection, so the key is written directly.
+			key = frappe.cache.make_key(_redis_keys.lp_budget_hit(run_uuid))
+			frappe.cache.set(  # nosemgrep: frappe-cache-breaks-multitenancy
+				key, pickle.dumps("1"), ex=DATA_TTL_SECONDS
+			)
+	except Exception as exc:
+		failure = type(exc).__name__
 
 	if guard.pending():
 		raise guard.interrupt()
+	if failure:
+		safe_call.log_error_line(
+			f"optimus: line profiling run {run_uuid} stopped tracing at its time budget, but that could not "
+			f"be recorded ({failure}); its report will not say the line data is partial",
+			dedupe_key=f"optimus budget flag ({failure})",
+		)
 
 
 def budget_was_hit(run_uuid: str) -> bool:
