@@ -646,7 +646,8 @@ def check_code(blocks: list[Block], source_lines: list[str]) -> list[Violation]:
 						if unsafe:
 							out.append(_v("sql-format-injection", name))
 						if _DDL_RE.search(lit):
-							pass  # raw-ddl comes from check_prose_ddl, which reads every rendered block
+							# check_prose_ddl reads source lines, so it misses a literal split over them
+							out.append(_v("raw-ddl", name))
 						else:
 							out.append(_v("raw-sql", name))
 				elif name in ("frappe.db.commit", "frappe.db.rollback") and introduced(n):
@@ -1045,7 +1046,7 @@ def _stored_policy_violations(text: str) -> list[Violation]:
 		for violation in check_code([block], []):
 			relative = violation.code in comparative_codes or (
 				violation.code == "unverified-safety" and violation.detail in comparative_details)
-			if (violation.code in {"raw-sql", "eval-exec", "unsafe-deserialize", "shell-exec", "unverified-safety"} or relative) and (
+			if (violation.code in {"raw-sql", "raw-ddl", "eval-exec", "unsafe-deserialize", "shell-exec", "unverified-safety"} or relative) and (
 				not relative or block.info in {"diff", "patch"}
 			):
 				out.append(violation)
