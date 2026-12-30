@@ -31,6 +31,7 @@ GATED_ENDPOINTS: dict[str, str] = {
 	"cancel_ai_refresh": "_session_action_gate",
 	"regenerate_reports": "_session_action_gate",
 	"retry_analyze": "_session_action_gate",
+	"force_stop_session": "_session_action_gate",
 	"start_line_profile_pass": "_session_action_gate",
 	"stop_line_profile_pass": "_phase2_run_gate",
 	"retry_phase2_analyze": "_phase2_run_gate",

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from optimus import ai_fix, api
+from optimus import ai_fix, analyze, api
 from optimus.tests.gate_fakes import (
 	DOCNAME,
 	OWNER,
@@ -22,6 +22,7 @@ from optimus.tests.gate_fakes import (
 	FakeRateLimitExceededError,
 	FakeValidationError,
 	install,
+	install_module,
 	make_fake_frappe,
 	owner_perms,
 	session_row,
@@ -260,6 +261,7 @@ def test_limit_tables_are_the_reviewed_defaults():
 		"retry_phase2_analyze": {"limit": 5, "seconds": 60},
 		"regenerate_reports": {"limit": 30, "seconds": 60},
 		"retry_analyze": {"limit": 5, "seconds": 60},
+		"force_stop_session": {"limit": 5, "seconds": 60},
 		"download_pdf": {"limit": 20, "seconds": 60},
 		"export_session": {"limit": 20, "seconds": 60},
 	}
@@ -340,3 +342,103 @@ def test_session_onload_sends_can_act_to_the_form(monkeypatch, allowed):
 	doc = SimpleNamespace(name=DOCNAME, phase_2_runs=[], set_onload=lambda key, value: sent.update({key: value}))
 	OptimusSession.onload(doc)
 	assert sent == {"optimus_can_act": allowed, "optimus_phase2_retryable": []}
+
+
+# --- force_stop_session: the gate, the limit and the refusals ---------------------------------
+
+
+def _force_stop(monkeypatch, *, status="Analyzing", alive=False, changed=True, **kw):
+	kw.setdefault("perms", owner_perms())
+	fake = _install(monkeypatch, row=session_row(status=status), **kw)
+	seen = SimpleNamespace(stopped=[], published=[], asked=[])
+
+	def force_stop_session(docname, session_uuid, **kwargs):
+		seen.stopped.append((docname, session_uuid, kwargs))
+		return changed
+
+	def is_singleflight_holder(session_uuid):
+		seen.asked.append(session_uuid)
+		return alive
+
+	install_module(monkeypatch, "optimus.ai_jobs", SimpleNamespace(force_stop_session=force_stop_session))
+	install_module(monkeypatch, "optimus.analyze", SimpleNamespace(
+		is_singleflight_holder=is_singleflight_holder,
+		_publish_session_event=lambda name, **kwargs: seen.published.append((name, kwargs)),
+		_SINGLEFLIGHT_TTL_SECONDS=analyze._SINGLEFLIGHT_TTL_SECONDS,
+	))
+	return fake, seen
+
+
+def _counted(fake):
+	return [c for c in fake.cache.calls if c[0] == "incr"]
+
+
+def test_the_force_stop_statuses_are_recording_and_the_ones_analyze_works_on():
+	assert set(api._FORCE_STOP_STATUSES) == {"Recording"} | analyze._ANALYZE_PENDING
+	assert not {"Ready", "Failed"} & set(api._FORCE_STOP_STATUSES)
+
+
+@pytest.mark.parametrize("status", ["Recording", "Stopping", "Capturing Background Jobs", "Analyzing"])
+def test_force_stop_marks_a_stuck_session_and_publishes_once(monkeypatch, status):
+	fake, seen = _force_stop(monkeypatch, status=status)
+	assert api.force_stop_session(SESSION_UUID) == {
+		"stopped": True, "session_uuid": SESSION_UUID, "docname": DOCNAME, "status": "Failed",
+	}
+	assert seen.stopped == [(DOCNAME, SESSION_UUID, {"requested_by": OWNER, "statuses": api._FORCE_STOP_STATUSES})]
+	assert seen.published == [("optimus_session_failed", {"session_uuid": SESSION_UUID, "docname": DOCNAME})]
+	assert _counted(fake) == [("incr", f"site|optimus:ratelimit:force_stop_session:60:{OWNER}")]
+
+
+@pytest.mark.parametrize("label,user,roles,perms,allowed", MATRIX, ids=[r[0] for r in MATRIX])
+def test_force_stop_gate_matrix(monkeypatch, label, user, roles, perms, allowed):
+	fake, seen = _force_stop(monkeypatch, user=user, roles=roles, perms=perms)
+	if allowed:
+		assert api.force_stop_session(SESSION_UUID)["stopped"]
+		return
+	with pytest.raises(FakePermissionError):
+		api.force_stop_session(SESSION_UUID)
+	assert seen.stopped == seen.published == seen.asked == [] and _counted(fake) == []
+
+
+def test_force_stop_refuses_a_guest(monkeypatch):
+	fake, seen = _force_stop(monkeypatch, user="Guest", roles=())
+	with pytest.raises(FakeValidationError):
+		api.force_stop_session(SESSION_UUID)
+	assert seen.stopped == [] and _counted(fake) == []
+
+
+@pytest.mark.parametrize("status", ["Ready", "Failed"])
+def test_force_stop_refuses_a_status_that_cannot_stick(monkeypatch, status):
+	fake, seen = _force_stop(monkeypatch, status=status)
+	with pytest.raises(FakeValidationError) as exc:
+		api.force_stop_session(SESSION_UUID)
+	assert str(exc.value) == f"Force Stop only ends a session that has not finished. This one is {status}."
+	assert seen.stopped == seen.published == [] and _counted(fake) == []
+
+
+def test_force_stop_refuses_while_the_analysis_is_alive(monkeypatch):
+	_fake, seen = _force_stop(monkeypatch, alive=True)
+	with pytest.raises(FakeValidationError) as exc:
+		api.force_stop_session(SESSION_UUID)
+	assert str(exc.value) == (
+		"This session is still being analyzed. If it does not finish, try again in 5 minutes."
+	)
+	assert seen.asked == [SESSION_UUID]
+	assert seen.stopped == seen.published == []
+
+
+def test_force_stop_reports_a_session_that_changed_in_the_meantime(monkeypatch):
+	_fake, seen = _force_stop(monkeypatch, changed=False)
+	with pytest.raises(FakeValidationError) as exc:
+		api.force_stop_session(SESSION_UUID)
+	assert str(exc.value) == "The session changed before Force Stop. Reload it and try again."
+	assert seen.published == []
+
+
+def test_force_stop_is_limited_per_user(monkeypatch):
+	_fake, seen = _force_stop(monkeypatch)
+	for _n in range(5):
+		api.force_stop_session(SESSION_UUID)
+	with pytest.raises(FakeRateLimitExceededError):
+		api.force_stop_session(SESSION_UUID)
+	assert len(seen.stopped) == 5

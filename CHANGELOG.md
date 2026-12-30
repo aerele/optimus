@@ -8,6 +8,17 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.244] - 2026-12-31
+
+### Added
+
+- Force Stop Session: when a session hangs in Recording, Stopping, Capturing Background Jobs or Analyzing, you can now end it yourself from the Optimus Session form. What was captured is kept. Click Retry Analyze afterwards to build the report. Before, such a session could stay stuck for good when the scheduler was off.
+- The button is offered to the session owner, a System Manager and a user the session is shared with for editing. It is refused while the analysis is processing the captured data. A session that is only waiting, for background jobs or for another analysis, can be stopped.
+
+### Changed
+
+- When an analysis fails, the message from the floating widget now says to open the session for details. It used to say to check the Error Log, which not every user can read.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

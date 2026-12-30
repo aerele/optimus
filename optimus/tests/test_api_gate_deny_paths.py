@@ -33,6 +33,7 @@ CALLS = {
 	"refill_ai_suggestions": {"session_uuid": SESSION_UUID},
 	"regenerate_reports": {"session_uuid": SESSION_UUID},
 	"retry_analyze": {"session_uuid": SESSION_UUID},
+	"force_stop_session": {"session_uuid": SESSION_UUID},
 	"start_line_profile_pass": {"session_uuid": SESSION_UUID, "picks": '[{"dotted_path": "a.b", "source": "freeform"}]'},
 	"stop_line_profile_pass": {"run_uuid": "run-1"},
 	"retry_phase2_analyze": {"run_uuid": "run-1"},

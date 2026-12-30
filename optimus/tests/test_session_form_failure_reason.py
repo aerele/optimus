@@ -19,7 +19,10 @@ const vm = require("node:vm"), fs = require("node:fs");
 // Frappe's escape_html (utils.js) and the translations a site could load.
 const MAP = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#x60;", "=": "&#x3D;"};
 const TRANSLATIONS = {"Use Retry Analyze to run it again while its captured input is available.": "RETRY-HINT",
-  "Ask the session owner to run Retry Analyze.": "ASK-OWNER", "Recording snapshot could not be saved. Redis input was retained for up to 7 days; do not clear Recorder data.": "SNAPSHOT-T"};
+  "Ask the session owner to run Retry Analyze.": "ASK-OWNER",
+  "Force Stop was used while this session was {0}, so no new report was made.": "FORCED in {0}.",
+  "Recording": "status-1", "Stopping": "status-2", "Capturing Background Jobs": "status-3", "Analyzing": "status-4",
+  "Recording snapshot could not be saved. Redis input was retained for up to 7 days; do not clear Recorder data.": "SNAPSHOT-T"};
 const ROLE = {};
 const ctx = {
   __: (t, a = []) => (TRANSLATIONS[t] || t).replace(/\{(\d+)\}/g, (_, n) => a[n]),
@@ -152,3 +155,20 @@ def test_long_error_type_may_wrap_inside_the_notice():
 	css = (Path(__file__).parents[1] / "public/css/floating_widget.css").read_text()
 	rule = css[css.index(".optimus-failure-reason") :].split("}")[0]
 	assert "overflow-wrap: anywhere" in rule
+
+
+def test_the_force_stop_reason_is_translatable_and_hints_retry_by_role():
+	from optimus.ai_refresh_store import FORCE_STOP_WARNING
+	from optimus.api import _FORCE_STOP_STATUSES
+
+	cases = [
+		{"status": "Failed", "warnings": FORCE_STOP_WARNING.format(status), "can_act": can_act}
+		for status in _FORCE_STOP_STATUSES for can_act in (True, False)
+	]
+	shown = [_shown_text(intro[0][0]) for intro in _intros(*cases)]
+	# The status inside the sentence is translated too.
+	translated = dict(zip(_FORCE_STOP_STATUSES, ("status-1", "status-2", "status-3", "status-4"), strict=True))
+	assert shown == [
+		f"FORCED in {translated[status]}. {hint}"
+		for status in _FORCE_STOP_STATUSES for hint in ("RETRY-HINT", "ASK-OWNER")
+	]
