@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.233] - 2026-12-31
+
+### Fixed
+
+- Clicking Stop right after a request could fail the analysis, because Frappe saves a recording only after it has sent the response. The analysis now waits a few seconds for it. If a recording never arrives, Retry Analyze now makes a report from the others and says at the top how many are missing. Such a report does not say that all is well. Before, every retry failed.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

@@ -1,10 +1,12 @@
 """Run the Phase 1 orchestrator across duplicate, missing-input and commit failures."""
+import html
 from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
 
-from optimus import analyze, recording_bundle
+from optimus import analyze, recording_bundle, renderer
+from optimus.tests.test_disclosures_present import _fake_doc
 
 
 @pytest.fixture
@@ -52,6 +54,7 @@ def delivery(monkeypatch):
 	monkeypatch.setattr(analyze, "_touch_singleflight", lambda *a: None)
 	monkeypatch.setattr(analyze, "_bg_wait_for_pending_jobs", lambda *a: 0)
 	monkeypatch.setattr(analyze, "_fetch_recordings", lambda uuids: iter(state.recordings))
+	monkeypatch.setattr(analyze, "RECORDING_DUMP_WAIT_SECONDS", 0, raising=False)
 	monkeypatch.setattr(analyze, "_get_analyzers", lambda: [])
 	monkeypatch.setattr(analyze, "_enrich_recordings", lambda *a: [])
 	for name in ("_persist", "_persist_recordings_file", "_render_and_attach_reports",
@@ -315,3 +318,193 @@ def test_the_analyzers_get_the_overall_deadline_in_their_context(delivery, monke
 
 	assert len(seen) == 1
 	assert seen[0] - before == pytest.approx(analyze.ANALYZE_TOTAL_BUDGET_SECONDS, abs=30)
+
+
+def test_a_recording_saved_a_moment_late_is_waited_for(delivery, monkeypatch):
+	# Frappe saves a request's recording only after it has sent the response.
+	state = delivery
+	state.requested = ["r", "late"]
+	reads, persisted = [], {}
+
+	def fetch(uuids):
+		reads.append(list(uuids))
+		saved = state.recordings + ([{"uuid": "late", "calls": []}] if len(reads) > 1 else [])
+		return iter([rec for rec in saved if rec["uuid"] in uuids])
+
+	monkeypatch.setattr(analyze, "RECORDING_DUMP_WAIT_SECONDS", 5, raising=False)
+	monkeypatch.setattr(analyze, "_fetch_recordings", fetch)
+	monkeypatch.setattr(analyze, "_persist", lambda docname, context, *a: persisted.update(warnings=list(context.warnings)))
+	monkeypatch.setattr(analyze, "_persist_recordings_file", lambda docname, session, uuids: persisted.update(uuids=uuids))
+	analyze.run("s")
+	assert state.status == "Ready"
+	assert reads == [["r", "late"], ["late"]]
+	assert persisted["uuids"] == ["r", "late"]
+	assert not [w for w in persisted["warnings"] if w.startswith("Missing data: ")]
+
+
+def _lose_a_recording(state, monkeypatch, metadata):
+	"""Register a recording that is never saved; return what the analysis persists."""
+	state.requested = ["r", "gone"]
+	state.metadata = metadata
+	persisted = {}
+	monkeypatch.setattr(analyze.session, "set_session_meta",
+		lambda session, meta: setattr(state, "metadata", meta), raising=False)
+	monkeypatch.setattr(analyze, "_fetch_recordings",
+		lambda uuids: iter([rec for rec in state.recordings if rec["uuid"] in uuids]))
+	monkeypatch.setattr(analyze, "_persist", lambda docname, context, *a: persisted.update(warnings=list(context.warnings)))
+	monkeypatch.setattr(analyze, "_persist_recordings_file", lambda docname, session, uuids: persisted.update(uuids=uuids))
+	return persisted
+
+
+def _analysis_fails(state):
+	state.status = state.committed_status = "Stopping"  # Retry Analyze puts it back here
+	with pytest.raises(recording_bundle.SnapshotUnavailable):
+		analyze.run("s")
+	assert state.status == "Failed"
+
+
+def _retry_succeeds(state):
+	state.status = state.committed_status = "Stopping"
+	analyze.run("s")
+	assert state.status == "Ready"
+
+
+def _report_text(warnings):
+	doc = _fake_doc(analyzer_warnings="\n".join(warnings))
+	return html.unescape(renderer.render(doc, recordings=[]))
+
+
+def test_a_lost_recording_fails_once_and_then_gives_a_report_that_says_so(delivery, monkeypatch):
+	state = delivery
+	persisted = _lose_a_recording(state, monkeypatch, {"user": "u"})
+	_analysis_fails(state)
+	assert persisted == {} and not [e for e in state.events if e[0] == "cleanup"]
+	_retry_succeeds(state)
+	assert persisted["uuids"] == ["r"]
+	assert "1 of 2 recorded requests or jobs could not be read and are not in this report." in _report_text(
+		persisted["warnings"])
+	assert state.metadata["user"] == "u"
+
+
+def test_a_loss_is_remembered_when_every_recording_was_missing_at_first(delivery, monkeypatch):
+	# Stop right after one slow request: at the first try it is as missing as the lost one.
+	state = delivery
+	persisted = _lose_a_recording(state, monkeypatch, {"user": "u"})
+	slow, state.recordings = state.recordings, []
+	_analysis_fails(state)
+	state.recordings = slow  # saved by now; the other one never comes
+	_retry_succeeds(state)
+	assert persisted["uuids"] == ["r"]
+
+
+def test_a_new_loss_fails_again(delivery, monkeypatch):
+	state = delivery
+	persisted = _lose_a_recording(state, monkeypatch, {"user": "u"})
+	_analysis_fails(state)
+	state.requested.append("gone_too")
+	_analysis_fails(state)
+	_retry_succeeds(state)
+	assert "2 of 3 recorded requests or jobs could not be read" in _report_text(persisted["warnings"])
+
+
+def test_a_session_whose_recordings_are_all_lost_fails_on_every_retry(delivery, monkeypatch):
+	state = delivery
+	persisted = _lose_a_recording(state, monkeypatch, {"user": "u"})
+	state.recordings = []
+	_analysis_fails(state)
+	_analysis_fails(state)
+	assert persisted == {}
+	assert not [e for e in state.events if e[0] in {"_finalize_with_empty_session", "cleanup"}]
+
+
+@pytest.mark.parametrize("metadata", [None, {}])
+def test_a_loss_is_not_remembered_in_metadata_that_is_gone(delivery, monkeypatch, metadata):
+	state = delivery
+	_lose_a_recording(state, monkeypatch, metadata)
+	_analysis_fails(state)
+	_analysis_fails(state)
+	assert state.metadata == metadata
+
+
+def test_a_loss_that_cannot_be_remembered_fails_as_a_missing_recording(delivery, monkeypatch):
+	state = delivery
+	_lose_a_recording(state, monkeypatch, {"user": "u"})
+
+	def down(*a):
+		raise ConnectionError("synthetic Redis outage")
+
+	monkeypatch.setattr(analyze.session, "set_session_meta", down, raising=False)
+	_analysis_fails(state)
+	writes = [e[2] for e in state.events if e[:2] == ("write", "analyzer_warnings")]
+	assert writes == [recording_bundle.SNAPSHOT_FAILURE_WARNING]
+
+
+@pytest.mark.parametrize("total_requests, said", [
+	(3, "No finding in the recorded data. Some data is missing, see above."),
+	(0, "No request was recorded. Some data is missing, see above."),
+])
+def test_the_headline_does_not_call_a_session_with_missing_data_clean(total_requests, said):
+	warning = "Missing data: 1 of 2 recorded requests or jobs could not be read and are not in this report."
+	doc = _fake_doc(analyzer_warnings=warning, total_requests=total_requests)
+
+	html = renderer.render(doc, recordings=[])
+
+	assert said in html
+	assert "Nothing to fix" not in html
+	assert "all under threshold" not in html
+	# A session with all its data keeps the clean headline.
+	assert "Nothing to fix in this session" in renderer.render(_fake_doc(), recordings=[])
+
+
+def test_a_report_with_missing_data_never_says_all_is_well():
+	import json
+	from types import SimpleNamespace
+
+	from optimus import analyze, renderer
+	from optimus.analyzers.base import AnalyzeContext
+	from optimus.tests.test_disclosures_present import _fake_doc
+
+	note = (
+		"Missing data: 1 of 2 recorded requests or jobs could not be read and are not in this report. The "
+		"process that served them probably stopped before it could save them."
+	)
+	action = SimpleNamespace(action_label="frappe.desk.form.load.getdoc", event_type="HTTP Request",
+		http_method="GET", path="/api/method/frappe.desk.form.load.getdoc", recording_uuid="r1", duration_ms=40.0,
+		queries_count=3, query_time_ms=5.0, slowest_query_ms=2.0, call_tree_json=None, idx=1)
+	table = {"table": "tabToDo", "queries": 3, "consolidated_time_ms": 5.0, "reads": 3, "writes": 0,
+		"write_count": 0, "index_candidates": [{"column": "status", "sources": ["where"], "hits": 3}]}
+
+	def report(warnings):
+		doc = _fake_doc(analyzer_warnings=warnings, actions=[action], table_breakdown_json=json.dumps([table]))
+		return renderer.render(doc, recordings=[])
+
+	complete, incomplete = report(None), report(note)
+
+	for said in (
+		"Nothing to fix",
+		"all under threshold",
+		"none detected",
+		"We checked your flow for the usual culprits",
+		"nothing significant turned up",
+		"already well-optimized",
+		"No significant performance issues detected.",
+		"&check; Clear",
+		"No queries cleared",
+		"adding an index here is low-risk",
+	):
+		assert said in complete  # a report with all its data says what it did before
+		assert said not in incomplete
+	for said in (
+		"none in the recorded data",
+		"No significant issue found in the recorded data.",
+		"No query in the recorded data cleared",
+		"No writes in the recorded data; assess the write cost in production.",
+	):
+		assert said in incomplete
+		assert said not in complete
+	# The summary stored by the analysis, shown on the session form.
+	context = AnalyzeContext(session_uuid="s", docname="doc")
+	context.warnings.append(note)
+	stored = analyze._build_summary_html(context, 0)
+	assert "nothing significant turned up" not in stored and "well-optimized" not in stored
+	assert "potential issue" not in stored and "potential issue" not in incomplete

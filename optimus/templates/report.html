@@ -2673,6 +2673,14 @@
     <div class="truncation-banner-body">{{ truncation_banner | safe }}</div>
   </div>
   {% endif %}
+  {% if missing_data_notes %}
+  <div class="truncation-banner">
+    <div class="truncation-banner-title">⚠ Some data is missing from this report</div>
+    {% for note in missing_data_notes %}
+    <div class="truncation-banner-body">{{ note }}</div>
+    {% endfor %}
+  </div>
+  {% endif %}
 
   {# v0.7.x redesign Phase B: TL;DR hero - one composed headline
      keyed on the highest-impact finding (or a clean-session
@@ -2935,7 +2943,7 @@
         {% endfor %}
       {% endif %}
     {% else %}
-      <p class="empty">No significant performance issues detected.</p>
+      <p class="empty">{% if missing_data_notes %}No significant issue found in the recorded data.{% else %}No significant performance issues detected.{% endif %}</p>
     {% endif %}
 
     {# Framework-level / observational findings live INSIDE Findings
@@ -3665,8 +3673,8 @@
       </table>
     {% else %}
       <div class="empty-state">
-        <div class="empty-icon">&check; Clear</div>
-        <p>No queries cleared the 10ms display floor this session. Sub-10ms queries are hidden by default to avoid noise. The per-action breakdown below lists every query, fast and framework ones included.</p>
+        <div class="empty-icon">{% if not missing_data_notes %}&check; Clear{% endif %}</div>
+        <p>{% if missing_data_notes %}No query in the recorded data{% else %}No queries{% endif %} cleared the 10ms display floor this session. Sub-10ms queries are hidden by default to avoid noise. The per-action breakdown below lists every query, fast and framework ones included.</p>
       </div>
     {% endif %}
     {% if report_data.slow_queries_framework %}
@@ -3856,7 +3864,7 @@
             {% if t.get("write_count", 0) %}
               <div class="warn-text">&#9888; {{ t.write_count }} write{% if t.write_count != 1 %}s{% endif %} on this table - every index added also slows those writes, so index only the column(s) that meaningfully help reads (one composite index over columns filtered together beats several single-column ones).</div>
             {% else %}
-              <div class="note-text">No writes recorded - adding an index here is low-risk.</div>
+              <div class="note-text">{% if missing_data_notes %}No writes in the recorded data; assess the write cost in production.{% else %}No writes recorded - adding an index here is low-risk.{% endif %}</div>
             {% endif %}
             {% if t.get("framework_cols_filtered") %}
               <div class="note-text">Also filtered on Frappe metadata columns ({% for fc in t.framework_cols_filtered %}<code>{{ fc }}</code>{% if not loop.last %}, {% endif %}{% endfor %}) - those aren't safe index targets (Frappe writes them on every save, or they're auto-indexed), so they're left out.</div>

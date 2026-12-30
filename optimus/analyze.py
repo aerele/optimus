@@ -49,6 +49,7 @@ from optimus.analyzers import (
 from optimus.analyzers.base import (
 	_DUR_SEP,
 	INDEX_FINDING_TYPES,
+	MISSING_DATA_PREFIX,
 	SEVERITY_ORDER,
 	UNKNOWN_SEVERITY_RANK,
 	AnalyzeContext,
@@ -64,6 +65,7 @@ from optimus.timing import (
 	ANALYZE_TOTAL_BUDGET_SECONDS,
 	MAX_BG_JOB_WAIT_SECONDS,
 	RECORDING_DATA_TTL_SECONDS,
+	RECORDING_DUMP_WAIT_SECONDS,
 	SINGLEFLIGHT_MAX_WAIT_SECONDS,
 )
 
@@ -980,10 +982,11 @@ def run(session_uuid: str, _bg_wait_until: float | None = None,
 		# for the analyzer pipeline (which makes multiple passes), but
 		# each recording's pyi_session is dropped after call_tree finishes
 		# with it (handled in the analyzer itself).
-		recordings = list(_fetch_recordings(recording_uuids))
+		recordings, missing = _fetch_all_recordings(recording_uuids)
 		_strip_own_calls(recordings, session_uuid)
 		from optimus.recording_bundle import SnapshotUnavailable
-		if set(recording_uuids) - {rec.get("uuid") for rec in recordings}:
+		# Remembered even when every recording is missing, which still fails each time.
+		if missing and not (_missing_since_last_try(session_uuid, missing) and recordings):
 			raise SnapshotUnavailable("snapshot_recording_missing")
 		recordings = _chronological(recordings)
 
@@ -1020,6 +1023,11 @@ def run(session_uuid: str, _bg_wait_until: float | None = None,
 			docname=docname,
 			deadline=analyze_start + ANALYZE_TOTAL_BUDGET_SECONDS,
 		)
+		if missing:
+			context.warnings.append(
+				f"{MISSING_DATA_PREFIX}{len(missing)} of {len(recording_uuids)} recorded requests or jobs could not be read and are not in "
+				"this report. The process that served them probably stopped before it could save them."
+			)
 		context.warnings.extend(enrichment_warnings)
 		omitted_warning = _omitted_values_warning(recordings)
 		if omitted_warning:
@@ -1147,7 +1155,9 @@ def run(session_uuid: str, _bg_wait_until: float | None = None,
 		if not _with_active_analysis(docname, lambda: _persist(docname, context, recordings, analyze_elapsed_ms)):
 			return
 		# Commit the complete recording snapshot before rendering and deleting Redis.
-		if not _with_active_analysis(docname, lambda: _persist_recordings_file(docname, session_uuid, recording_uuids)):
+		if not _with_active_analysis(docname, lambda: _persist_recordings_file(
+			docname, session_uuid, [u for u in recording_uuids if u not in missing],
+		)):
 			return
 
 		_touch_singleflight(session_uuid)  # M2 heartbeat before the render phase
@@ -1648,6 +1658,37 @@ def _fetch_recordings(recording_uuids: list[str]):
 		rec["lock_events"] = lock_events
 		_clean_cmd(rec)
 		yield rec
+
+
+def _fetch_all_recordings(recording_uuids: list[str]) -> tuple[list[dict], set[str]]:
+	"""Every recording of the session, and the uuids that are not in Redis.
+
+	Frappe saves a web request's recording only after it has sent the response, so one
+	registered a moment ago is given RECORDING_DUMP_WAIT_SECONDS to arrive."""
+	recordings = list(_fetch_recordings(recording_uuids))
+	missing = set(recording_uuids) - {rec.get("uuid") for rec in recordings}
+	deadline = time.monotonic() + RECORDING_DUMP_WAIT_SECONDS
+	while missing and time.monotonic() < deadline:
+		time.sleep(0.25)
+		recordings += _fetch_recordings(sorted(missing))
+		missing -= {rec.get("uuid") for rec in recordings}
+	return recordings, missing
+
+
+def _missing_since_last_try(session_uuid: str, missing: set[str]) -> bool:
+	"""Whether an earlier analysis already failed for these recordings; remembers them if not.
+
+	The first failure keeps the input for Retry Analyze. If the same ones are still missing
+	then, they will not come, and failing again would only lose the recordings that exist."""
+	def _check() -> bool:
+		meta = session.get_session_meta(session_uuid) or {}
+		if missing <= set(meta.get("missing_recordings") or ()):
+			return True
+		if meta:
+			session.set_session_meta(session_uuid, {**meta, "missing_recordings": sorted(missing)})
+		return False
+
+	return safe_call.best_effort(_check, False)
 
 
 def _frame_source(frame) -> str:
@@ -3673,7 +3714,9 @@ def _build_summary_html(
 				f"{dur(slowest_ms)}."
 			)
 
-	if not findings:
+	# With data missing, nothing shows that the flow is fine, so the reassurance is left out.
+	incomplete = any(w.startswith(MISSING_DATA_PREFIX) for w in context.warnings)
+	if not findings and not incomplete:
 		# Two-bullet reassurance (was one block of two <p>s pre-v0.7.x).
 		parts.append(
 			"We checked your flow for the usual culprits - "
@@ -3692,7 +3735,7 @@ def _build_summary_html(
 			"Try running the profiler again with a larger dataset for "
 			"more insight."
 		)
-	else:
+	elif findings:
 		total_issues = high + medium + low
 		bits = []
 		if high:
