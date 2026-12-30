@@ -181,11 +181,23 @@ def _render_call_tree_node(node, parent_ms, depth=0, unlimited=False, breadcrumb
 	return "".join(out)
 
 
+def _overflow_note(marker: dict) -> str:
+	"""Names the private file that holds a tree too large for the action row."""
+	from frappe import _
+
+	name = str(marker.get("url") or "").rsplit("/", 1)[-1]
+	return _(
+		"This call tree was too large to store with the report. The full tree is attached to the "
+		"Optimus Session as {0}."
+	).format(name or _("a JSON file"))
+
+
 def _render_one_call_tree(top, threshold_ms=DEFAULT_DISPLAY_THRESHOLD_MS):
 	"""Render the ``<div class="call-tree">`` block for a single action dict
 	(``call_tree_json`` + ``duration_ms`` + ``action_label``). Returns the
 	tree HTML, or "" when the action has no renderable Python frames (empty
 	tree, or every root child is an ``[other]`` / ``<sql>`` synthetic node).
+	A stored overflow marker gives a note instead of a tree.
 	"""
 	try:
 		tree = json.loads(top.get("call_tree_json") or "{}")
@@ -193,6 +205,9 @@ def _render_one_call_tree(top, threshold_ms=DEFAULT_DISPLAY_THRESHOLD_MS):
 		return ""
 	if not isinstance(tree, dict):
 		return ""
+	if tree.get("_overflow"):
+		# Stored before 0.12.198: only a pointer to the file, no tree.
+		return f'<p class="small muted">{_e(_overflow_note(tree))}</p>'
 	root_children = tree.get("children") or []
 	if not root_children:
 		return ""

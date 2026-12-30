@@ -45,7 +45,7 @@ def test_apply_overflow_below_threshold_returns_unchanged():
 	assert overflow_url is None
 
 
-def test_apply_overflow_above_threshold_writes_file_and_returns_marker():
+def test_apply_overflow_above_threshold_writes_the_file_and_keeps_a_fitted_tree():
 	big = _big_tree(approx_kb=300)
 	tree_json = json.dumps(big, default=str)
 	assert len(tree_json) > 200_000
@@ -56,10 +56,11 @@ def test_apply_overflow_above_threshold_writes_file_and_returns_marker():
 	result, overflow_url = analyze._apply_overflow_or_pass(
 		tree_json, action_idx=0, docname="PS-001", write_file=fake_write,
 	)
+	assert overflow_url == "/files/optimus_call_tree_PS-001_action_0.json"
+	assert len(result) < analyze.CALL_TREE_OVERFLOW_THRESHOLD_BYTES
 	parsed = json.loads(result)
-	assert parsed.get("_overflow") is True
-	assert parsed.get("url") == overflow_url
-	assert overflow_url is not None
+	assert parsed["_truncated"] is True
+	assert big["children"][-1]["function"] in {c["function"] for c in parsed["children"]}  # the slowest is kept
 
 
 def test_apply_overflow_falls_back_to_truncation_on_file_failure():
