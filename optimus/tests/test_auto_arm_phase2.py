@@ -164,6 +164,16 @@ class TestAutoArmPhase2:
 		assert arm_env.start_calls == []
 		assert arm_env.published == []  # no alert when nothing armed
 
+	def test_noop_when_optimus_is_disabled(self, arm_env, monkeypatch):
+		"""Profiler Enabled off stops auto-arm too, although the site still opts in."""
+		import optimus.settings as settings_mod
+
+		monkeypatch.setattr(settings_mod, "get_config",
+			lambda: types.SimpleNamespace(enabled=False, phase2_max_runs_per_session=10))
+		analyze._auto_arm_phase2("PS-1", _ctx())
+		assert arm_env.prepared == [] and arm_env.start_calls == [] and arm_env.published == []
+		assert not arm_env.doc.saved
+
 	def test_noop_when_no_recommended_candidates(self, arm_env):
 		arm_env.candidates = [{"dotted_path": "x.y", "recommended": False}]
 		analyze._auto_arm_phase2("PS-1", _ctx())
