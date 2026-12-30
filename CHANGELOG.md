@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.220] - 2026-12-30
+
+### Fixed
+
+- When a page closes with more browser timings than the browser will send at once, Optimus now sends the page vitals and the newest timings. It posts the older ones separately, and the browser can drop that request while the page closes.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
