@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.217] - 2026-12-30
+
+### Fixed
+
+- The line profiling hint now also appears on findings from save and submit actions, and it is no longer taken from a file of the same name in another folder.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

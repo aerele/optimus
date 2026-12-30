@@ -121,7 +121,7 @@ def _root_cause_key(finding: dict) -> tuple | None:
 	if not isinstance(callsite, dict):
 		return None
 	fname = callsite.get("filename") or ""
-	fn_name = callsite.get("function") or ""
+	fn_name = _strip_doctype_suffix(callsite.get("function") or "")
 	if not fname or not fn_name:
 		return None
 	return (_os.path.basename(fname), fn_name)
@@ -700,7 +700,7 @@ def _retarget_phase1_callsites_to_drilldown_leaf(
 		leaf_filename = leaf.get("filename") or ""
 		if not leaf_function or leaf_lineno is None or not leaf_filename:
 			continue
-		if leaf_function == fn_name:
+		if leaf_function == _strip_doctype_suffix(fn_name):
 			continue
 
 		if len(chain) >= 2 and isinstance(chain[-2], dict):

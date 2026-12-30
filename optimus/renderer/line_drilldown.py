@@ -24,7 +24,6 @@ Internal helpers: ``_make_line_drilldown_lookup`` (Jinja tuple-key adapter),
 from __future__ import annotations
 
 import json
-import os
 from typing import Any
 
 from optimus.analyzers.base import (
@@ -32,7 +31,8 @@ from optimus.analyzers.base import (
 	humanize_duration_ms,
 	phase2_run_display_status,
 )
-from optimus.line_profile.function_index import build_function_index
+from optimus.line_profile.function_index import build_function_index, find_function
+from optimus.renderer.finding_enrichment import _strip_doctype_suffix
 from optimus.renderer.syntax import _highlight_python_snippet
 from optimus.renderer.time_format import _format_duration_ms
 
@@ -55,10 +55,10 @@ def _build_line_drilldown_callsite_index(session_doc: Any) -> dict:
 	session's line profiling runs, for ``finding_card``'s "Line-Level Drilldown hot
 	line: ..." callout.
 
-	Keyed by file basename (not absolute path) so it survives dev-vs-deploy
-	path differences. When a function appears in multiple runs, its newest
-	run wins (shared builder with the line-level recheck). Per-function only: reports the
-	function's own hottest line, never a cross-function redirect. Returns an
+	Keyed by file basename, and by parent folder plus basename (not absolute path), so it
+	survives dev-vs-deploy path differences. When a function appears in multiple runs, its
+	newest run wins (shared builder with the line-level recheck). Per-function only: reports
+	the function's own hottest line, never a cross-function redirect. Returns an
 	empty dict when there are no line profiling runs or the blobs are empty/malformed.
 	"""
 	runs = []
@@ -85,11 +85,9 @@ def _make_line_drilldown_lookup(index: dict):
 	def lookup(filename, function_name):
 		if not filename or not function_name:
 			return None
-		base = os.path.basename(filename)
-		# Try the function name as-is, then its bare last segment mirrors the
-		# dual keying in _build_line_drilldown_callsite_index so a prefix
-		# mismatch (qualname vs callsite function) can't break the callout.
-		return index.get((base, function_name)) or index.get((base, function_name.rsplit(".", 1)[-1]))
+		entry = find_function(index, filename, _strip_doctype_suffix(function_name))
+		# Several profiled functions share this key: no callout is better than the wrong line.
+		return None if entry is None or entry.get("collides") else entry
 
 	return lookup
 
