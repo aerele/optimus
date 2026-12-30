@@ -849,14 +849,13 @@ def test_a_sort_on_another_tables_column_says_so():
 def test_the_real_explain_flags_fix_sentences_are_removed():
 	"""The descriptions explain_flags really writes (not copies) lose the
 	sentence that promises an index fixes them."""
-	from types import SimpleNamespace
-
 	from optimus.analyzers import explain_flags
+	from optimus.dbdialect.base import PlanTable
 	from optimus.renderer import recipe_enrichment
 
-	plan = SimpleNamespace(
+	plan = PlanTable(
 		table="tabSales Invoice", rows_examined=100000, full_scan=True, sort_without_index=True, temp_used=True,
-		selectivity_pct=1.0, raw={},
+		selectivity_pct=1.0,
 	)
 	buckets = {}
 	explain_flags._inspect_table(plan, "SELECT 1", 0, 10.0, buckets)

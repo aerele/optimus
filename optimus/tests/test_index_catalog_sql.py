@@ -195,6 +195,33 @@ def test_unsupported_indexes_cannot_prove_full_column_coverage(catalog):
 	assert any(ix.unique and ix.columns == ["name"] for ix in indexes.values())
 
 
+def test_a_filtered_full_scan_reports_the_rows_it_reads(catalog, monkeypatch):
+	"""Postgres plans give the rows a scan returns, so the size comes from the catalog; MariaDB's
+	EXPLAIN already gives the rows read."""
+	import frappe
+
+	from optimus.dbdialect.base import PG_TABLE_ROWS_KEY
+
+	c = catalog
+	table = f"{c.quote}{c.table}{c.quote}"
+	values = ",".join(f"('r{i}','c{i}','Draft')" for i in range(1000))
+	c.sql(f"INSERT INTO {table} VALUES {values}")
+	c.sql(("ANALYZE " if c.backend == "postgres" else "ANALYZE TABLE ") + table)
+	monkeypatch.setattr(frappe.local, "optimus_pg_table_rows", {}, raising=False)
+	if c.backend == "postgres":
+		c.connection.autocommit = False  # the dialect's savepoints need a transaction
+
+	plan = c.dialect.run_explain(f"SELECT name FROM {table} WHERE customer = 'c7'")
+
+	(scan,) = plan.tables
+	assert scan.full_scan
+	assert scan.rows_examined > 500
+	if c.backend == "postgres":
+		assert scan.rows_out < 100 and scan.raw[PG_TABLE_ROWS_KEY] == scan.rows_examined == 1002
+	else:
+		assert scan.rows_out is None and PG_TABLE_ROWS_KEY not in scan.raw
+
+
 def test_composite_prefix_keeps_full_leading_column_coverage(catalog, monkeypatch):
 	if catalog.backend != 'mariadb':
 		pytest.skip('MariaDB prefix key parts')

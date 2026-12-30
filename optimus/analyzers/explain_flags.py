@@ -20,7 +20,7 @@ from optimus.analyzers.base import (
 	walk_callsite,
 )
 from optimus.dbdialect import PlanTable
-from optimus.dbdialect.base import to_float, to_int
+from optimus.dbdialect.base import to_float, to_int, to_int_or_none
 from optimus.dbdialect.mariadb import MariaDBDialect
 
 
@@ -38,6 +38,7 @@ def _item_to_plan_table(item: dict) -> PlanTable:
 			used_index=item.get("used_index"),
 			rows_examined=to_int(item.get("rows_examined")),
 			selectivity_pct=to_float(item.get("selectivity_pct")),
+			rows_out=to_int_or_none(item.get("rows_out")),
 			raw=item.get("raw") or {},
 		)
 	return MariaDBDialect._row_to_plan_table(item)
@@ -425,6 +426,13 @@ def _inspect_table(pt, normalized_query, action_idx, query_duration, buckets):
 		return "alias"
 
 	rows_examined = pt.rows_examined
+	# A Postgres node can return far fewer rows than it reads; the returned rows are what a
+	# sort or a temporary table holds. MariaDB has no separate count.
+	if pt.rows_out is None:
+		rows_sorted, rows_text = rows_examined, f"{rows_examined} rows examined"
+	else:
+		rows_sorted = pt.rows_out
+		rows_text = f"about {rows_examined} rows, estimated from the table statistics"
 
 	# Full table scan
 	if pt.full_scan:
@@ -441,7 +449,7 @@ def _inspect_table(pt, normalized_query, action_idx, query_duration, buckets):
 			title=f"Full table scan on {table}",
 			customer_description=(
 				f"A query had to read every row of the **{table}** table "
-				f"({rows_examined} rows examined) because no index could "
+				f"({rows_text}) because no index could "
 				"help. This kind of query gets dramatically slower as the "
 				"table grows. Adding an appropriate index is usually the fix."
 			),
@@ -452,7 +460,7 @@ def _inspect_table(pt, normalized_query, action_idx, query_duration, buckets):
 	# actually matter (see MIN_ROWS_TO_FLAG_SORT). Otherwise "Filesort
 	# on tabCustom DocPerm" fires on single-row parent lookups that the
 	# user can't act on.
-	if pt.sort_without_index and rows_examined >= MIN_ROWS_TO_FLAG_SORT:
+	if pt.sort_without_index and rows_sorted >= MIN_ROWS_TO_FLAG_SORT:
 		_upsert(
 			buckets,
 			finding_type="Filesort",
@@ -474,7 +482,7 @@ def _inspect_table(pt, normalized_query, action_idx, query_duration, buckets):
 
 	# Temporary table same row floor as Filesort. Materializing a
 	# tiny intermediate table is free; flagging it is noise.
-	if pt.temp_used and rows_examined >= MIN_ROWS_TO_FLAG_SORT:
+	if pt.temp_used and rows_sorted >= MIN_ROWS_TO_FLAG_SORT:
 		_upsert(
 			buckets,
 			finding_type="Temporary Table",

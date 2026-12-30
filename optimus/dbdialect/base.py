@@ -105,8 +105,9 @@ class PlanTable:
 	sort_without_index: bool = False      # MariaDB 'Using filesort'; PG a 'Sort' node
 	temp_used: bool = False               # MariaDB 'Using temporary'; PG HashAggregate/Materialize
 	used_index: str | None = None         # MariaDB `key`; PG Index Scan 'Index Name'
-	rows_examined: int = 0                # MariaDB `rows`; PG 'Plan Rows'
+	rows_examined: int = 0                # MariaDB `rows`; PG 'Plan Rows', or the table size for a Seq Scan
 	selectivity_pct: float | None = None  # MariaDB `filtered`; PG-derived, else None
+	rows_out: int | None = None           # PG 'Plan Rows' (rows the node returns); None on MariaDB
 	raw: dict = field(default_factory=dict)  # dialect blob: report's explain detail + LLM context
 
 
