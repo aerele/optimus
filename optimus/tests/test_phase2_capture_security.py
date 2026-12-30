@@ -199,7 +199,7 @@ def test_capture_helpers_never_swallow_job_timeout(env, monkeypatch, method):
 	interrupt = Timeout("fake timeout")
 	def fail(*a, **kw):
 		raise interrupt
-	for name in ("get_value", "set_value", "delete_value", "delete"):
+	for name in ("get_value", "set", "set_value", "delete_value", "delete"):
 		monkeypatch.setattr(cache, name, fail)
 	with pytest.raises(Timeout) as caught:
 		getattr(capture, method)("fake-run")
