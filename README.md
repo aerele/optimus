@@ -198,10 +198,12 @@ Workflow:
    Drilldown** section with per-line hit-count and time.
 
 Line profiling has a per-request overhead budget (default 10s; tunable via
-`optimus_phase2_overhead_budget_seconds` in site_config). If the budget
-expires mid-request, line profiling disengages so the request finishes
-at natural speed and the run is flagged "partial data". This stops a
-hot-loop pick from freezing the UI.
+`optimus_phase2_overhead_budget_seconds` in site_config). On Python 3.12 or
+newer, if the budget expires mid-request, line profiling disengages so the
+request finishes at natural speed, and the report says that the run has
+partial data. This stops a hot-loop pick from freezing the UI. On Python 3.10
+and 3.11 tracing cannot be stopped inside a request: it runs to the end of the
+request and the data is complete.
 
 Line profiling does not ask the AI for fixes for its new Hot Line findings; run
 **AI > Refresh AI suggestions** on the Ready session to fill them in. If
@@ -682,7 +684,7 @@ as pre-DocType fallbacks. The DocType row wins if both are set.
 
 | Key | Default | Purpose |
 |---|---|---|
-| `optimus_phase2_overhead_budget_seconds` | `10` | Per-request line-profile overhead budget. On expiry, line tracing disengages and the run is flagged "partial data". Stops a hot-loop pick from freezing the UI. `0` = unbounded (NOT recommended on production). |
+| `optimus_phase2_overhead_budget_seconds` | `10` | Per-request line-profile overhead budget. On expiry, on Python 3.12 or newer, line tracing disengages and the report says that the run has partial data. Stops a hot-loop pick from freezing the UI. On 3.10 and 3.11 tracing cannot be stopped inside a request. `0` = unbounded (NOT recommended on production). |
 | `optimus_phase2_auto_arm` | `False` | When set, after each Ready session the analyze pipeline auto-arms a line profiling pass on the recommended hot paths. Opt-in + admin-only by design (the next user-flow gets instrumented automatically). |
 
 ### Security / signing

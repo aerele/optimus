@@ -13,13 +13,14 @@ import json
 from types import SimpleNamespace
 
 from optimus import renderer
-from optimus.line_profile import diff
+from optimus.line_profile import diff, persist
 from optimus.renderer.finding_enrichment import (
 	_group_findings_by_root_cause,
 	_retarget_phase1_callsites_to_drilldown_leaf,
 )
 from optimus.renderer.line_drilldown import _render_line_drilldown_panel, _render_phase2_diff_table
 from optimus.tests.line_profile_rows import _fn, _run
+from optimus.tests.test_report_a11y import _doc as _report_session
 
 
 def _doc(qualname, file_path="/abs/apps/ugly_code/ugly_code/python/common.py", total_ms=300.0):
@@ -238,3 +239,21 @@ class TestPanelStatusForRunsStillAnalyzing:
 
 	def test_unsaved_run_keeps_its_stored_status(self):
 		assert "status-Analyzing" in self._panel(None)
+
+
+PARTIAL_NOTE = "Partial data: line tracing reached its time budget."
+
+
+def test_the_report_says_which_run_the_time_budget_cut_short():
+	rows = [_fn("app.mod.work", "work", "/x/app/mod.py", [(11, "heavy()", 3, 50.0)])]
+	partial, whole = _run("r1", rows, 50.0), _run("r2", rows, 900.0)
+	partial.warnings_json = json.dumps([persist.BUDGET_WARNING_PREFIX + " to avoid freezing the flow"])
+	whole.warnings_json = json.dumps(["1 picked function(s) weren't exercised"])
+	session = _report_session()
+	session.phase_2_runs = [partial, whole]
+
+	html = renderer.render_raw(session, recordings=[])
+
+	assert html.count(PARTIAL_NOTE) == 1
+	assert html.index("<strong>Run 1</strong>") < html.index(PARTIAL_NOTE) < html.index("<strong>Run 2</strong>")
+

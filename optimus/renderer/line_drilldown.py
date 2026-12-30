@@ -32,6 +32,7 @@ from optimus.analyzers.base import (
 	phase2_run_display_status,
 )
 from optimus.line_profile.function_index import build_function_index, find_function
+from optimus.line_profile.persist import BUDGET_WARNING_PREFIX
 from optimus.renderer.finding_enrichment import _strip_doctype_suffix
 from optimus.renderer.syntax import _highlight_python_snippet
 from optimus.renderer.time_format import _format_duration_ms
@@ -323,6 +324,7 @@ def _render_line_drilldown_panel(session_doc: Any, threshold_ms: float = DEFAULT
 				"started_at": child.started_at,
 				"ended_at": child.ended_at,
 				"total_ms": child.total_ms or 0,
+				"partial": BUDGET_WARNING_PREFIX in (getattr(child, "warnings_json", None) or ""),
 				"picks": picks,
 				"functions": annotated_results,
 			}
@@ -382,6 +384,11 @@ def _render_line_drilldown_panel(session_doc: Any, threshold_ms: float = DEFAULT
 			"</span>"
 			"</div>"
 		)
+		if run["partial"]:
+			from frappe import _
+
+			note = _("Partial data: line tracing reached its time budget.")
+			html.append(f'<div class="picks">{_e(note)}</div>')
 		# Render only functions that actually ran; collapse the rest into one
 		# concise note so the drilldown isn't padded with empty zero-hit tables.
 		not_exercised = []

@@ -116,7 +116,20 @@ def test_disengage_stops_events_without_freeing_tool(env):
 		assert sys.monitoring.get_tool(PID) == "line_profiler"
 		# …but line tracing is disengaged so the flow runs at full speed.
 		assert sys.monitoring.get_events(PID) == 0
-	assert cap.budget_was_hit("r2") is True
+	# Before Python 3.12 nothing can be cut from the timer thread, so the run is not partial.
+	assert cap.budget_was_hit("r2") is HAS_MON
+
+
+@pytest.mark.parametrize("monitoring", [False, True], ids=["before python 3.12", "another tracer"])
+def test_a_run_whose_tracing_could_not_be_cut_is_not_marked_partial(env, monitoring):
+	"""Python 3.10 and 3.11, or ``LINE_PROFILER_CORE=legacy``: line_profiler traces with
+	``sys.settrace``, which the timer thread cannot stop, so the data is complete."""
+	if not monitoring:
+		env.monkeypatch.setattr(cap, "sys", types.SimpleNamespace())
+
+	cap._disengage_run("r7")
+
+	assert cap.budget_was_hit("r7") is False
 
 
 @pytest.mark.skipif(
@@ -177,6 +190,8 @@ class SiteBoundCache(FakeCache):
 def test_the_watchdog_thread_marks_the_run_in_the_requests_context(env):
 	cache = SiteBoundCache()
 	env.monkeypatch.setattr(frappe, "cache", cache, raising=False)
+	# No profiler is tracing here, so stand in for one that was cut.
+	env.monkeypatch.setattr(cap, "disengage_monitoring", lambda: True)
 	token = _SITE.set("site-a")
 	try:
 		cap.start_overhead_watchdog("r4", 0.01).join(5)
@@ -224,6 +239,7 @@ frappe.local.conf = frappe._dict(db_name="watchdog_db")
 frappe.local.cache = {}
 frappe.cache = Recorder.from_url("redis://127.0.0.1:1")  # never connected: set() is overridden
 
+capture.disengage_monitoring = lambda: True  # no profiler is tracing in this script
 capture.mark_budget_hit("main-run")  # control: the request thread can write
 capture.start_overhead_watchdog("timer-run", 0.01).join(5)
 print(json.dumps({"writes": writes, "available": capture._FRAPPE_AVAILABLE, "file": capture.__file__}))

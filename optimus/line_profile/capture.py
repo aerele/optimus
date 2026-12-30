@@ -938,7 +938,7 @@ def release_monitoring_tool() -> None:
 
 
 @_interrupt_boundary
-def disengage_monitoring() -> None:
+def disengage_monitoring() -> bool:
 	"""Zero tool 2's line events but leave the tool registered: stop line-trace
 	overhead without unseating line_profiler.
 
@@ -949,19 +949,23 @@ def disengage_monitoring() -> None:
 	raises ``ValueError: tool 2 is not in use`` and orphans a ``LineProfiler``
 	whose finalizer later crashes at teardown. Zeroing events keeps the manager
 	consistent so the request thread's own ``disable_by_count`` does the real
-	teardown. Idempotent and version-safe: no-op on Python < 3.12 and when tool
-	2 isn't ours."""
+	teardown.
+
+	True when tracing was cut. False on Python < 3.12 and when tool 2 isn't
+	ours: line_profiler then traces with ``sys.settrace``, which belongs to the
+	request's own thread, so it runs to the end."""
 	mon = getattr(sys, "monitoring", None)
 	if mon is None:
-		return
+		return False
 	try:
 		pid = mon.PROFILER_ID
 		if mon.get_tool(pid) != "line_profiler":
-			return
+			return False
 		mon.set_events(pid, 0)
 	except Exception as exc:
 		_raise_if_interrupt(exc)
-		pass
+		return False
+	return True
 
 
 # ---------------------------------------------------------------------------
@@ -1037,13 +1041,13 @@ def clear_budget_hit(run_uuid: str) -> None:
 
 def _disengage_run(run_uuid: str) -> None:
 	"""Watchdog callback: stop line tracing (so the request finishes at natural
-	speed) and flag the run as budget-truncated. Runs on a timer thread, so it
-	uses ``disengage_monitoring`` (zero events) NOT ``release_monitoring_tool``:
-	freeing the tool from under the request thread's active profiler would
-	desync line_profiler's manager. The request thread's own ``disable_by_count``
-	does the real teardown."""
-	disengage_monitoring()
-	mark_budget_hit(run_uuid)
+	speed) and flag the run as budget-truncated, if it could be stopped. Runs on
+	a timer thread, so it uses ``disengage_monitoring`` (zero events) NOT
+	``release_monitoring_tool``: freeing the tool from under the request thread's
+	active profiler would desync line_profiler's manager. The request thread's
+	own ``disable_by_count`` does the real teardown."""
+	if disengage_monitoring():
+		mark_budget_hit(run_uuid)
 
 
 def start_overhead_watchdog(run_uuid: str, budget_seconds):
