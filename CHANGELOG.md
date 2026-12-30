@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.222] - 2026-12-30
+
+### Fixed
+
+- Stopping or force stopping a line profiling run, or the end of background job capture, no longer throws away unsaved edits on the session form. The line profiling picker now stays open when a run cannot start, so your picks are kept.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
