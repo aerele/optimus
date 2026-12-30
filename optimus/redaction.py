@@ -232,15 +232,51 @@ def _redact_container(payload, extra_keys: tuple[str, ...], depth: int, walk: _W
 		header_row = out.get("doctype") == "Webhook Header"
 		for name_key, value_key in (("fieldname", "value"), *_KEY_VALUE_PAIRS):
 			name = out.get(name_key)
-			if value_key in out and (
-				is_sensitive_key(name, extra=extra_keys) or (header_row and is_secret_header_name(name))
-			):
+			# set_value names the column "value", not the header, so its value is masked whatever it is.
+			header_secret = header_row and (
+				name == "value" if name_key == "fieldname" else is_secret_header_name(name)
+			)
+			if value_key in out and (is_sensitive_key(name, extra=extra_keys) or header_secret):
 				out[value_key] = f"<REDACTED:{name}>"
+		if header_row and "fieldname" in out:
+			out["fieldname"] = _edit_json(out["fieldname"], _mask_header_fields)
+		if "webhook_headers" in out:
+			out["webhook_headers"] = _edit_json(out["webhook_headers"], _mask_header_rows)
 		return out
 	items = [_redact(item, extra_keys, depth + 1, walk) for item in payload]
 	if isinstance(payload, list):
 		return _mask_filter_value(items, extra_keys)
 	return tuple(items) if isinstance(payload, tuple) else items
+
+
+def _edit_json(value, edit):
+	"""``value`` (a redacted copy, or its JSON text) after ``edit``, which changes an object in
+	place and says whether it did."""
+	if not isinstance(value, str):
+		edit(value)
+		return value
+	try:
+		parsed = json.loads(value)
+	except (ValueError, RecursionError):
+		return value
+	return json.dumps(parsed) if edit(parsed) else value
+
+
+def _mask_header_rows(rows) -> bool:
+	"""A Webhook's header rows, which a REST create or update sends without their ``doctype``."""
+	changed = False
+	for row in rows if isinstance(rows, list) else ():
+		if isinstance(row, dict) and "value" in row and is_secret_header_name(row.get("key")):
+			row["value"], changed = f"<REDACTED:{row['key']}>", True
+	return changed
+
+
+def _mask_header_fields(fields) -> bool:
+	"""The ``{column: value}`` form of set_value on a Webhook Header row."""
+	if not isinstance(fields, dict) or "value" not in fields:
+		return False
+	fields["value"] = "<REDACTED:value>"
+	return True
 
 
 _FILTER_OPERATORS = frozenset(

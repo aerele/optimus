@@ -43,6 +43,46 @@ def test_a_secret_header_name_is_masked_in_a_webhook_header_row(name):
 	assert "S3CRET-H" not in json.dumps(out)
 
 
+@pytest.mark.parametrize("name", ["X-Auth", "Ocp-Apim-Subscription-Key"])
+@pytest.mark.parametrize("as_text", [False, True], ids=["rows", "rows as JSON text"])
+def test_a_secret_header_sent_without_a_row_doctype_is_masked(name, as_text):
+	# REST create and update of a Webhook send the child rows with no doctype.
+	rows = [{"key": "Content-Type", "value": "application/json"}, {"key": name, "value": "S3CRET-R"}]
+	payload = {"webhook_headers": json.dumps(rows) if as_text else rows}
+
+	out = redact_sensitive(payload)["webhook_headers"]
+
+	out = json.loads(out) if as_text else out
+	assert [row["value"] for row in out] == ["application/json", f"<REDACTED:{name}>"]
+	assert rows[1]["value"] == "S3CRET-R"
+
+
+@pytest.mark.parametrize("value", ["not json", "[1, 2]", "", None, ["text"]])
+def test_webhook_headers_of_another_shape_are_left_alone(value):
+	assert redact_sensitive({"webhook_headers": value}) == {"webhook_headers": value}
+
+
+@pytest.mark.parametrize("payload", [
+	{"fieldname": "value", "value": "Bearer S3CRET-S"},
+	{"fieldname": {"value": "Bearer S3CRET-S"}},
+	{"fieldname": '{"value": "Bearer S3CRET-S"}'},
+], ids=["one field", "a dict of fields", "a dict of fields as text"])
+def test_set_value_on_a_webhook_header_row_is_masked(payload):
+	# The request names the row, not its header, so the value could be any secret.
+	out = redact_sensitive({"doctype": "Webhook Header", "name": "a1b2", **payload})
+
+	assert "S3CRET-S" not in json.dumps(out)
+
+
+@pytest.mark.parametrize("payload", [
+	{"doctype": "Webhook Header", "name": "a1b2", "fieldname": "key", "value": "X-Tenant"},
+	{"doctype": "Webhook Header", "name": "a1b2", "fieldname": {"key": "X-Tenant"}},
+	{"doctype": "ToDo", "name": "a1b2", "fieldname": "value", "value": "buy milk"},
+], ids=["renaming a header", "renaming with a dict", "another doctype"])
+def test_other_set_value_calls_are_left_alone(payload):
+	assert redact_sensitive(payload) == payload
+
+
 def test_an_ordinary_pair_is_left_alone():
 	payload = {"rows": [{"key": "color", "value": "red"}, {"parameter": "limit", "value": 20}]}
 
