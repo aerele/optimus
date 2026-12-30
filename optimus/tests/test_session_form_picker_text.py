@@ -20,7 +20,7 @@ SCRIPT = r"""
 const vm = require("node:vm"), fs = require("node:fs");
 const MAP = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#x60;", "=": "&#x3D;"};
 const out = {dialogs: [], alerts: [], indicators: [], hidden: 0, calls: []};
-let reply = null, refused = false;
+let reply = null, refused = false, held = null;
 function Dialog(config) {
   out.dialogs.push(config);
   this.show = () => {};
@@ -35,7 +35,11 @@ const ctx = {
     show_alert: (a) => out.alerts.push(a),
     call: (c) => {
       out.calls.push({method: c.method, btn: c.btn, hidden_before: out.hidden});
-      if (refused) c.error && c.error({}); else c.callback({message: reply});
+      const finish = () => {
+        if (refused) c.error && c.error({}); else c.callback({message: reply});
+        c.always && c.always({});
+      };
+      if (held) held.push(finish); else finish();
     }},
 };
 vm.createContext(ctx);
@@ -48,7 +52,16 @@ if (job.run) {
   ctx.show_phase2_dialog(frm, {});
   reply = job.run.reply;
   refused = !!job.run.refused;
-  out.dialogs.at(-1).primary_action({freeform: "my_app.api.slow", auto_expand: 1});
+  const submit = () => out.dialogs.at(-1).primary_action({freeform: "my_app.api.slow", auto_expand: 1});
+  if (job.run.twice) held = [];
+  submit();
+  if (job.run.twice) {
+    submit();  // Ctrl+S again before the answer: the button's disabled state does not stop it
+    out.calls_while_waiting = out.calls.length;
+    held.shift()();
+    held = null;
+    submit();
+  }
 }
 process.stdout.write(JSON.stringify(out));
 """
@@ -126,3 +139,11 @@ def test_the_picker_closes_once_the_run_has_started():
 @pytest.mark.parametrize("job", [{"refused": True}, {"reply": None}], ids=["refused", "empty reply"])
 def test_the_picker_keeps_the_picks_when_the_run_does_not_start(job):
 	assert _run({"run": job})["hidden"] == 0
+
+
+def test_a_second_submit_waits_for_the_answer_to_the_first():
+	out = _run({"run": {"twice": True, "refused": True}})
+
+	assert out["calls_while_waiting"] == 1
+	assert len(out["calls"]) == 2  # after a refused start the picks can be sent again
+

@@ -1130,6 +1130,9 @@ function show_phase2_dialog(frm, data) {
 
 // The picker stays open until the run has started, so a refused start keeps the ticked picks.
 function start_phase2(frm, picks, auto_expand, dialog) {
+	// Ctrl+S clicks the primary button even while it is disabled.
+	if (dialog && dialog.optimus_starting) return;
+	if (dialog) dialog.optimus_starting = true;
 	frappe.call({
 		method: "optimus.api.start_line_profile_pass",
 		btn: dialog && dialog.get_primary_btn(),
@@ -1172,6 +1175,9 @@ function start_phase2(frm, picks, auto_expand, dialog) {
 		error: function (xhr) {
 			// Frappe surfaces validation errors through frappe.throw they
 			// already render as a modal; we just re-enable the button.
+		},
+		always: function () {
+			if (dialog) dialog.optimus_starting = false;
 		},
 	});
 }
