@@ -6,10 +6,12 @@ line-profile picker can read; the full tree goes to the attached File."""
 
 import json
 import random
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
-from optimus import analyze
+from optimus import analyze, safe_call
 from optimus.call_tree_fit import SQL_TEXT_MAX_CHARS, fit_call_tree
 from optimus.line_profile import picker
 from optimus.renderer import call_tree_renderer
@@ -163,3 +165,105 @@ def test_a_tree_that_cannot_be_fitted_is_hard_truncated():
 	stored, url, warnings = _apply("{" * (_LIMIT + 1))
 	assert json.loads(stored)["_parse_failed"] and url
 	assert warnings == ["Action 3: the call tree could not be fitted; tree hard-truncated"]
+
+
+# --- what analyze stores and logs for a tree that was cut ---------------------
+
+
+class _JobTimeout(Exception):
+	pass
+
+
+@pytest.fixture
+def error_lines(monkeypatch):
+	"""The lines written to the optimus log at ERROR, without the dedupe window."""
+	import frappe
+
+	lines = []
+	monkeypatch.setattr(safe_call, "_claim_slot", lambda *a: True)
+	monkeypatch.setattr(frappe, "logger", lambda name=None: SimpleNamespace(error=lines.append), raising=False)
+	return lines
+
+
+def _persist_one_big_tree(monkeypatch, insert_error):
+	"""``analyze._persist`` for one action whose tree is too large for its row, with a File insert
+	that raises ``insert_error``. Returns the session doc and the context."""
+	doc = MagicMock(notes="written by the user", title="fake title")
+
+	def get_doc(first, *args):
+		if not isinstance(first, dict):
+			return doc
+		file_doc = MagicMock(file_url="/private/files/tree.json")
+		file_doc.insert.side_effect = insert_error
+		return file_doc
+
+	monkeypatch.setattr(analyze, "frappe", SimpleNamespace(
+		get_doc=get_doc, db=SimpleNamespace(get_value=lambda *a: doc.notes, set_value=lambda *a, **kw: None)))
+	monkeypatch.setattr(analyze, "safe_commit", lambda: None)
+	monkeypatch.setattr(analyze.session, "get_jobs", lambda *a: [])
+	context = analyze.AnalyzeContext("fake-session", "PS-0001")
+	context.actions = [{"idx": 0, "call_tree_json": json.dumps(_two_hot_subtrees())}]
+	analyze._persist("PS-0001", context, [])
+	return doc, context
+
+
+def test_persist_stores_the_warnings_of_a_cut_tree_and_logs_a_failed_file_write(monkeypatch, error_lines):
+	doc, context = _persist_one_big_tree(monkeypatch, OSError("disk full"))
+
+	stored = doc.analyzer_warnings.splitlines()
+	assert "Action 0: overflow file write failed; the full call tree is not kept" in stored
+	assert any(line.startswith("Action 0: the call tree was truncated to its ") for line in stored)
+	assert context.actions[0]["call_tree_overflow_file"] is None
+	assert error_lines == [
+		"optimus: could not save the full call tree of session PS-0001, action 0, as a File (OSError)"
+	]
+
+
+def test_persist_stores_the_truncation_warning_when_the_file_was_written(monkeypatch, error_lines):
+	doc, context = _persist_one_big_tree(monkeypatch, None)
+
+	assert doc.analyzer_warnings.startswith("Action 0: the call tree was truncated to its ")
+	assert context.actions[0]["call_tree_overflow_file"] == "/private/files/tree.json"
+	assert error_lines == []
+
+
+def test_a_job_timeout_during_the_file_write_stops_the_analyze(monkeypatch):
+	monkeypatch.setattr(safe_call, "job_timeout_types", lambda: (_JobTimeout,))
+
+	with pytest.raises(_JobTimeout):
+		_persist_one_big_tree(monkeypatch, _JobTimeout("deadline"))
+
+
+def test_a_job_timeout_during_the_fit_is_raised_again(monkeypatch):
+	def deadline(*args):
+		raise _JobTimeout("deadline")
+
+	monkeypatch.setattr(safe_call, "job_timeout_types", lambda: (_JobTimeout,))
+	monkeypatch.setattr(analyze, "fit_call_tree", deadline)
+
+	with pytest.raises(_JobTimeout):
+		_apply(json.dumps(_two_hot_subtrees()))
+
+
+def test_a_failed_fit_logs_the_exception_type(error_lines):
+	_apply("{" * (_LIMIT + 1))
+
+	assert error_lines == [
+		"optimus: could not fit the call tree of action 3 (JSONDecodeError); tree hard-truncated"
+	]
+
+
+def _forty_frames():
+	return _root(*[_frame(f"f{i}", 100 - i) for i in range(39)])
+
+
+def test_a_small_tree_over_the_limit_is_still_cut():
+	fitted, captured, kept = fit_call_tree(_forty_frames(), 2_000)
+
+	assert captured == 40 and 1 < kept < 40 and len(fitted) < 2_000
+
+
+def test_a_fit_stops_at_the_root():
+	_fitted, captured, kept = fit_call_tree(_forty_frames(), 1)
+
+	assert (captured, kept) == (40, 1)  # the root alone is as far as it goes, over the limit or not

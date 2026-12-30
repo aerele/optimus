@@ -2170,19 +2170,39 @@ def _apply_overflow_or_pass(
 		warnings.append(f"Action {action_idx}: no overflow writer; the full call tree is not kept")
 	else:
 		filename = f"optimus_call_tree_{docname}_action_{action_idx}.json"
+		failure = None
 		try:
 			url = write_file(filename, tree_json.encode("utf-8"))
-		except Exception:
+		except safe_call.job_timeout_types():
+			raise
+		except Exception as exc:
+			failure = type(exc).__name__
+		if failure:
 			warnings.append(f"Action {action_idx}: overflow file write failed; the full call tree is not kept")
+			safe_call.log_error_line(
+				f"optimus: could not save the full call tree of session {docname}, action {action_idx}, "
+				f"as a File ({failure})",
+				dedupe_key=f"optimus call tree file write ({failure})",
+			)
 	return _fit_tree_inline(tree_json, action_idx, warnings), url
 
 
 def _fit_tree_inline(tree_json: str, action_idx: int, warnings: list) -> str:
-	"""The tree cut to fit an action row, with a warning when frames were left out."""
+	"""The tree cut to fit an action row, with a warning when frames were left out. An RQ job
+	timeout is raised again."""
+	failure = None
 	try:
 		fitted, captured, kept = fit_call_tree(json.loads(tree_json), CALL_TREE_OVERFLOW_THRESHOLD_BYTES)
-	except Exception:
+	except safe_call.job_timeout_types():
+		raise
+	except Exception as exc:
+		failure = type(exc).__name__
+	if failure:
 		warnings.append(f"Action {action_idx}: the call tree could not be fitted; tree hard-truncated")
+		safe_call.log_error_line(
+			f"optimus: could not fit the call tree of action {action_idx} ({failure}); tree hard-truncated",
+			dedupe_key=f"optimus call tree fit ({failure})",
+		)
 		return _hard_truncate_tree(tree_json)
 	if kept < captured:
 		warnings.append(
@@ -2392,7 +2412,6 @@ def _persist(
 	)
 	doc.total_python_ms = round(context.aggregate.get("total_python_ms", 0), 2)
 	doc.total_sql_ms = round(context.aggregate.get("total_sql_ms", 0), 2)
-	doc.analyzer_warnings = "\n".join(context.warnings) if context.warnings else None
 
 	# v0.3.0: apply overflow / hard-truncate to each action's call_tree_json.
 	def _writer(filename, content, _docname=docname):
@@ -2421,6 +2440,9 @@ def _persist(
 		action["call_tree_json"] = new_json
 		action["call_tree_size_bytes"] = len(new_json)
 		action["call_tree_overflow_file"] = overflow_url
+
+	# After the loop above, which adds its own warnings.
+	doc.analyzer_warnings = "\n".join(context.warnings) if context.warnings else None
 
 	# Reset and re-populate child tables (in case of re-run)
 	doc.set("actions", [])
