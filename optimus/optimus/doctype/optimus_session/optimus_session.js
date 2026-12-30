@@ -247,6 +247,8 @@ function _ai_progress_banner(frm, state) {
 			Math.max(run.uncertain || 0, run.blocked_uncertain || 0), run.not_reached || 0, usage.tokens_reported || 0]);
 	if (usage.incomplete_attempts) text += " " + __("Provider usage is incomplete; these counts are not an exact bill.");
 	if (run.failed) text += " " + __("Saved suggestions are kept.") + " " + _ai_error_guidance();
+	if (run.gated) text += " " + __("{0} finding(s) were not sent to the AI. Where the report shows them, it gives Optimus's own advice.", [run.gated]);
+	if (run.excluded) text += " " + __("{0} finding(s) left out: their type is listed under Excluded finding types in Optimus Settings.", [run.excluded]);
 	if (run.render_pending) text += " " + (_can_act(frm)
 		? __("Saved answers still need a report update. Use Regenerate Reports after the refresh stops.")
 		: __("Saved answers still need a report update. Ask the session owner to regenerate the report."));
@@ -697,6 +699,7 @@ function render_phase2_button(frm) {
 		_phase2_armed_banner(frm, null);
 		_single_banner(frm, "optimus-phase2-skipped", "form-message", null);
 		_phase2_not_armed_banner(frm, null);
+		_single_banner(frm, "optimus-phase2-retry-hint", "form-message orange", null);
 		return;
 	}
 	_drop_foreign_not_armed_banner(frm);
@@ -762,8 +765,15 @@ function render_phase2_button(frm) {
 
 	// Retrying attaches to live work or queues a bounded new generation.
 	// Analyzing with saved results (pending flag) is only waiting for its report, so Retry would discard them.
-	const stuck_runs = (frm.doc.phase_2_runs || []).filter(row =>
+	// The server lists the runs a retry can still admit.
+	// Without that list Retry stays offered, and the server rechecks the run.
+	const retryable = frm.doc.__onload && frm.doc.__onload.optimus_phase2_retryable;
+	const unfinished = (frm.doc.phase_2_runs || []).filter(row =>
 		(row.status === "Analyzing" && !row.analyze_render_pending) || row.status === "Failed");
+	const stuck_runs = unfinished.filter(row => !retryable || retryable.includes(row.run_uuid));
+	const spent = can_act ? unfinished.length - stuck_runs.length : 0;
+	_single_banner(frm, "optimus-phase2-retry-hint", "form-message orange", spent ? frappe.utils.escape_html(
+		__("{0} line profiling run(s) cannot be retried: the captured data is gone, the retry limit is reached, or the session is at its run limit. Record a new line-profile pass, or a new session if it is at the run limit.", [spent])) : null);
 	const clean_form = () => {
 		if (!frm.is_dirty()) return true;
 		frappe.msgprint(__("Save or discard your changes before queueing line profiling analysis."));

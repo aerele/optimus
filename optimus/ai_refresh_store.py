@@ -206,7 +206,7 @@ def admit(
 	``taken_over`` with every answer, a refusal included, since the takeover commits with it.
 
 	``gated`` and ``excluded`` are the selection's counts (``AiSelection``), taken by the caller
-	at admission and kept on the run for the page's toasts.
+	at admission and kept on the run for the form's AI refresh banner.
 
 	Refresh count (Q1): a user refresh (``scope == "all"``, a resume included) adds one to the
 	session's ``ai_refresh_count`` here, once the reservation is inserted, and nowhere else.

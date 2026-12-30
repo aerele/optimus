@@ -63,7 +63,7 @@ def is_sensitive_key(key, *, extra: tuple[str, ...] = ()) -> bool:
 	"""
 	if not isinstance(key, str) or not key:
 		return False
-	extra = tuple(extra or ())
+	extra = tuple(p.lower() for p in extra or () if isinstance(p, str))
 	if len(key) > _IDENTIFIER_MAX:
 		return _substring_hit(key.lower(), extra)
 	return _sensitive_name(key, extra)
@@ -290,13 +290,6 @@ def _secret_header_name(name: str) -> bool:
 	)
 
 
-def redact_string_value(text: str, extra_keys: tuple[str, ...] = ()) -> str:
-	"""``text`` with secrets masked as ``redact_sensitive`` does for a string value: JSON inside it
-	by name, URLs inside it by query parameter and user info. For callers that hold a string, not a
-	dict (a SQL string literal, a log line)."""
-	return _redact_string(text, tuple(extra_keys or ())) if isinstance(text, str) else text
-
-
 def _redact_string(text: str, extra_keys: tuple[str, ...], depth: int = 0, walk: _Walk | None = None) -> str:
 	if text.lstrip().startswith(("{", "[")):
 		redacted = _redact_json_string(text, extra_keys, depth, walk)
@@ -394,7 +387,7 @@ def _unreadable_json(text: str, extra_keys: tuple[str, ...], walk: _Walk) -> str
 	found whatever the text opens with; the plain substring check is for text that opens like JSON,
 	so prose such as ``[INFO] token refreshed`` stays."""
 	lower = text.lower()
-	extra = tuple(p for p in extra_keys or () if p)
+	extra = tuple(p.lower() for p in extra_keys or () if isinstance(p, str) and p)
 	if (_JSON_OPENING.match(text) and any(p in lower for p in DEFAULT_SENSITIVE_KEYS + extra)) or any(
 		is_sensitive_key(pair.group(1)[1:-1], extra=extra) for pair in _JSON_PAIR.finditer(text)
 	):

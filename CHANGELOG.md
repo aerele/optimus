@@ -8,6 +8,59 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.197] - 2026-12-29
+
+### Fixed
+
+- Sensitive Form / Header Keys entries now match whatever case they are typed in, as the setting already promised. An entry with a capital letter, such as `X-Customer-Id`, never matched, so that header, form or URL value was recorded in clear text.
+- A recording cap set with `bench set-config` without `-p` is stored as a string, such as "500". `optimus_max_recordings_per_session` then failed every profiled request, so no recording was kept, and `optimus_inline_analyze_limit` made Stop fail after the session was already marked Stopping on a site with the scheduler disabled. Both are now read as numbers.
+- The AI fix safety check now blocks more ways of bypassing permissions: `ignore_permissions` passed positionally to `insert`, `save` or `delete` on any document, and `flags.ignore_permissions` set through a subscript, `update`, `setattr`, an annotated or tuple assignment, or a `flags` variable.
+- The AI fix safety check now blocks a module-level dict used as a cache, and `lru_cache` imported under another name or applied as a call. Both share data across sites.
+- The AI fix safety check now reports a removed permission check even when another check with different arguments is still nearby, when the check is weakened, for example from `write` to `read`, or when it is left only in a comment.
+- A recording cap in site config that is negative, zero or not a number now falls back to the default instead of dropping every recording or refusing every inline analysis.
+- Text that looks like JSON but is cut off or malformed is now also checked against Sensitive Form / Header Keys in any case.
+
+## [0.12.196] - 2026-12-29
+
+### Fixed
+
+- The Optimus Session form no longer offers Retry Line Profiling Analyze on runs that cannot be retried: runs that have used all four attempts, runs whose captured data is gone (a recording that expired and was cleaned up), and failed runs in a session that is at Line Profiling: Max Runs per Session. Before, every click on them was refused or failed again. The form says how many runs cannot be retried and why, and the note goes away when you open another session.
+- A direct retry of a run whose captured data is gone, or that has no attempts left, is now refused with a message to record a new pass, and the refusal no longer uses up the retry rate limit. A run still being analyzed attaches to that analysis as before. If the check cannot reach Redis, the form still loads and keeps offering Retry, and the server checks again when you click.
+
+## [0.12.195] - 2026-12-29
+
+### Fixed
+
+- Failed line profiling runs no longer count toward Line Profiling: Max Runs per Session, for manual runs and for auto-arm. Before, a few failed or expired runs could lock line profiling on a session for good, since runs cannot be deleted. A retried failed run counts again, so Retry on a failed run is refused while the session is at the limit.
+- Failed runs stay on the session and have no limit of their own. This is a deliberate choice: a second limit on them would bring the permanent lock back, and starting a run is already limited to 10 a minute per user.
+- The Max Runs per Session description and the README now say that failed runs do not count.
+- The refusal message now gives the limit and says how to continue: record a new session, or raise the limit in Optimus Settings.
+
+## [0.12.194] - 2026-12-22
+
+### Fixed
+
+- The Optimus Session form again says how many findings were not sent to the AI because Optimus gives its own advice for them, and how many were left out because their type is listed under Excluded finding types. The counts were still recorded on every run, but nothing showed them since AI refresh moved to the background. They now appear in the AI refresh banner, for the automatic run after analysis as well as for a manual refresh.
+
+## [0.12.193] - 2026-12-21
+
+### Changed
+- The floating profiler pill is now shown to System Managers (and Administrator) only.
+  Users who only have the Optimus User role no longer see it. The profiler API itself
+  is unchanged and still accepts the Optimus User role.
+
+## [0.12.192] - 2026-12-20
+
+### Changed
+- The app logo shown on the Frappe Apps screen is now the Optimus icon instead of
+  the Aerele logo (`optimus/public/images/optimus_logo.png`).
+
+## [0.12.191] - 2026-12-12
+
+### Changed
+
+- Optimus Settings no longer prints every field description under its field. Each field now has a small info icon next to its label, and clicking it shows the description, the same way ERPNext's settings pages do. This makes the long settings page much shorter. The Tracked Apps table has the same icon. The text of the descriptions is unchanged. The section intro paragraphs that only repeated those descriptions (Skip Rules, Capture Capacity, Display Filters, Analyzer Thresholds, Severity Thresholds and Line Profiling Defaults) are removed; the one fact only the Skip Rules paragraph had, that the profiler's own admin endpoints are always skipped, is now in the request paths description. The Redaction, Sensitivity Profile, AI Fix Suggestions and Privacy & Operations paragraphs are removed as well: the Profile field's description now says that choosing a preset updates all the other fields and lists the retention of each preset, and the Enable AI and Send raw values descriptions already carry the consent and privacy warnings. Only the two Apps paragraphs stay, cut to about two lines each. On Frappe 15 the icon is not available, so the descriptions keep showing under the fields as before.
+
 ## [0.12.190] - 2026-11-29
 
 ### Fixed

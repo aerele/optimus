@@ -184,6 +184,11 @@ assert.equal(messages.at(-1),"Busy &lt;retry&gt;","escape cancellation refusal t
 assert.equal(requests[0].method,"optimus.api.ai_refresh_status","refusal still polls authoritative state");
 requests.shift().callback({message:{status:"ok",refresh:{...active,run_id:"run-b"},can_act:false,plan}});
 assert.equal(frm._optimus_ai_enabled,false,"read-only users cannot be offered AI spend from Regenerate Reports");
+// With nothing to refresh (no plan total, no steps) the switch stays off even for a user who can act.
+ctx.render_ai_buttons(frm);
+requests.shift().callback({message:{status:"ok",refresh:{...active,run_id:"run-b",state:"complete",seq:4},can_act:true,
+ plan:{...plan,total:0,selected_all:0,steps:false}}});
+assert.equal(frm._optimus_ai_enabled,false,"an empty plan must not offer AI spend from Regenerate Reports");
 // An incomplete current answer is included without opting in to replace good answers.
 ctx.render_ai_buttons(frm);
 requests.shift().callback({message:{status:"ok",refresh:{...active,run_id:"run-b",state:"complete",seq:4},can_act:true,
@@ -353,6 +358,33 @@ reset();ctx._ai_poll(frm,frm._optimus_ai);const poll=requests.shift();
 poll.always({exc_type:'QueryTimeoutError'});poll.error();
 assert.equal(frm._optimus_ai.delay,10000,'always/error must back off only once');
 manager=true;assert.match(ctx._ai_end_message({end_reason:'breaker'}),/Error Log/);
+'''
+	out = subprocess.run([node, "-e", script, str(source)], text=True, capture_output=True)
+	assert out.returncode == 0, out.stderr
+
+
+def test_progress_banner_reports_the_findings_the_selection_left_out():
+	"""The run's ``gated`` and ``excluded`` counts reach the user, for automatic and manual runs."""
+	node = shutil.which("node")
+	if not node:
+		pytest.skip("node not installed")
+	source = Path(__file__).resolve().parents[1] / "optimus/doctype/optimus_session/optimus_session.js"
+	script = r'''
+const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
+let banner;
+const ctx={__:(s,args=[])=>s.replace(/\{(\d+)\}/g,(_,n)=>args[n]),
+ frappe:{ui:{form:{on:()=>{}}},utils:{escape_html:String}}};
+vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
+ctx._single_banner=(_frm,_id,_cls,html)=>{banner=html;return null;};
+function text(run){ctx._ai_progress_banner({},{busy:false,run:{state:'complete',...run}});return banner;}
+const gated=/5 finding\(s\) were not sent to the AI\. Where the report shows them/, excluded=/2 finding\(s\) left out: their type is listed under Excluded finding types/;
+for(const scope of ['all','fixes_missing']){
+ const both=text({scope,gated:5,excluded:2});
+ assert.match(both,gated);assert.match(both,excluded);
+}
+assert.match(text({gated:5,excluded:0}),gated);assert.doesNotMatch(banner,/Excluded finding types/);
+assert.match(text({gated:0,excluded:2}),excluded);assert.doesNotMatch(banner,/not sent to the AI/);
+for(const none of [{gated:0,excluded:0},{}])assert.doesNotMatch(text(none),/not sent to the AI|Excluded finding types/);
 '''
 	out = subprocess.run([node, "-e", script, str(source)], text=True, capture_output=True)
 	assert out.returncode == 0, out.stderr
