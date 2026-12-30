@@ -10,9 +10,13 @@ sys.monitoring registration for the disengage path no real line_profiler
 enable, so line_profiler's process-global manager can't desync across tests).
 """
 
+import json
+import subprocess
 import sys
 import time
 import types
+from contextvars import ContextVar
+from pathlib import Path
 
 import frappe
 import pytest
@@ -146,6 +150,74 @@ def test_started_watchdog_disengages_after_budget(env):
 	assert sys.monitoring.get_tool(PID) == "line_profiler"  # not freed
 	assert sys.monitoring.get_events(PID) == 0  # tracing disengaged mid-request
 	assert cap.budget_was_hit("r3") is True
+
+
+# --------------------------------------------------------------------------
+# the timer thread writes the flag in the request's context
+# --------------------------------------------------------------------------
+
+_SITE = ContextVar("optimus_test_site")
+
+
+class SiteBoundCache(FakeCache):
+	"""Like Frappe's cache: a write needs the request's context, and records its expiry."""
+
+	def set_value(self, k, v, expires_in_sec=None):
+		_SITE.get()  # LookupError on a thread that did not copy the request's context
+		super().set_value(k, v)
+		self.expires_in_sec = expires_in_sec
+
+
+def test_the_watchdog_thread_marks_the_run_in_the_requests_context(env):
+	cache = SiteBoundCache()
+	env.monkeypatch.setattr(frappe, "cache", cache, raising=False)
+	token = _SITE.set("site-a")
+	try:
+		cap.start_overhead_watchdog("r4", 0.01).join(5)
+	finally:
+		_SITE.reset(token)
+
+	assert cap.budget_was_hit("r4") is True
+	assert cache.expires_in_sec == cap.DATA_TTL_SECONDS  # the flag outlives the run's other data
+
+
+_REAL_WRAPPER_SCRIPT = r"""
+import json, threading
+import frappe
+from frappe.utils.redis_wrapper import RedisWrapper
+from optimus.line_profile import capture
+
+writes = []
+
+class Recorder(RedisWrapper):
+	def set(self, name, value, ex=None, **kw):
+		writes.append([name.decode(), ex])
+		return True
+
+frappe.local.conf = frappe._dict(db_name="watchdog_db")
+frappe.local.cache = {}
+frappe.cache = Recorder.from_url("redis://127.0.0.1:1")  # never connected: set() is overridden
+
+capture.mark_budget_hit("main-run")  # control: the request thread can write
+capture.start_overhead_watchdog("timer-run", 0.01).join(5)
+print(json.dumps({"writes": writes, "available": capture._FRAPPE_AVAILABLE, "file": capture.__file__}))
+"""
+
+
+def test_the_watchdog_thread_writes_through_the_real_redis_wrapper():
+	probe = subprocess.run([sys.executable, "-c", "import frappe.utils.redis_wrapper"], capture_output=True)
+	if probe.returncode:
+		pytest.skip("real frappe is not importable")
+	root = Path(__file__).resolve().parents[2]
+	proc = subprocess.run(
+		[sys.executable, "-c", _REAL_WRAPPER_SCRIPT], capture_output=True, text=True, timeout=60, cwd=root,
+	)
+	assert proc.returncode == 0, proc.stderr[-2000:]
+	out = json.loads(proc.stdout.strip().splitlines()[-1])
+	assert out["available"] and Path(out["file"]).is_relative_to(root), out
+	keys = [key for key, _ex in out["writes"]]
+	assert any("budget_hit:main-run" in key for key in keys), out
+	assert any("budget_hit:timer-run" in key for key in keys), out
 
 
 # --------------------------------------------------------------------------

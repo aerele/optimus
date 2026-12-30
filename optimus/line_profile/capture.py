@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 import tokenize
+from contextvars import copy_context
 from dataclasses import dataclass
 from functools import wraps
 
@@ -340,6 +341,7 @@ def _validate_samples(samples):
 		for record in batch:
 			if (not isinstance(record, dict) or not _bounded_text(record.get("file"), 4096)
 				or not _bounded_text(record.get("qualname"), 500) or not _uint(record.get("lineno"), positive=True)
+				or (record.get("first_lineno") is not None and not _uint(record["first_lineno"], positive=True))
 				or not _uint(record.get("hits")) or not _uint(record.get("total_us"))):
 				raise CaptureInputError("Line profiling sample record is malformed")
 
@@ -348,7 +350,7 @@ def aggregate_samples(samples: list[list[dict]], picks: list[dict]) -> list[dict
 	"""Merge per-request line_profiler samples into the analyzer's input shape.
 
 	``samples`` is a list of per-request batches, each a list of line records
-	``{file, qualname, lineno, hits, total_us}``. ``picks`` is one entry per
+	``{file, qualname, first_lineno, lineno, hits, total_us}``. ``picks`` is one entry per
 	picked function with source captured at start time
 	``{dotted_path, qualname, file, first_lineno, source_lines: [{lineno, content}]}``.
 
@@ -359,11 +361,12 @@ def aggregate_samples(samples: list[list[dict]], picks: list[dict]) -> list[dict
 	"""
 	_validate_captured_picks(picks)
 	_validate_samples(samples)
-	# Build a lookup: (file, qualname, lineno) → cumulative {hits, total_us}
-	totals: dict[tuple[str, str, int], dict] = {}
+	# Build a lookup: (file, first_lineno, lineno) → cumulative {hits, total_us}. Not the
+	# qualname: an inherited method is sampled under its base class's name.
+	totals: dict[tuple[str, int | None, int], dict] = {}
 	for batch in samples:
 		for record in batch:
-			key = (record["file"], record["qualname"], int(record["lineno"]))
+			key = (record["file"], record.get("first_lineno"), int(record["lineno"]))
 			entry = totals.get(key)
 			if entry is None:
 				totals[key] = {
@@ -378,13 +381,15 @@ def aggregate_samples(samples: list[list[dict]], picks: list[dict]) -> list[dict
 	for pick in picks:
 		file_path = pick["file"]
 		qualname = pick["qualname"]
+		# None: a batch stored by 0.12.197, which has no first line.
+		first_linenos = (pick["first_lineno"], None)
 		lines_out = []
 		for src in pick.get("source_lines", []):
 			lineno = src["lineno"]
 			content = src["content"]
-			merged = totals.get((file_path, qualname, lineno))
-			hits = merged["hits"] if merged else 0
-			total_us = merged["total_us"] if merged else 0
+			merged = [totals.get((file_path, first, lineno)) for first in first_linenos]
+			hits = sum(m["hits"] for m in merged if m)
+			total_us = sum(m["total_us"] for m in merged if m)
 			total_ms = total_us / 1000.0
 			per_hit_us = round(total_us / hits, 2) if hits else 0.0
 			lines_out.append({
@@ -973,7 +978,7 @@ def mark_budget_hit(run_uuid: str) -> None:
 	guard = _InterruptGuard(base=True)
 	try:
 		with guard:
-			frappe.cache.set_value(_redis_keys.lp_budget_hit(run_uuid), "1", expires_in_sec=3600)
+			frappe.cache.set_value(_redis_keys.lp_budget_hit(run_uuid), "1", expires_in_sec=DATA_TTL_SECONDS)
 	except Exception:
 		pass
 
@@ -1035,7 +1040,8 @@ def start_overhead_watchdog(run_uuid: str, budget_seconds):
 		budget = 0.0
 	if budget <= 0:
 		return None
-	timer = threading.Timer(budget, _disengage_run, args=(run_uuid,))
+	# A thread starts with an empty context, where frappe.cache cannot find the site.
+	timer = threading.Timer(budget, copy_context().run, args=(_disengage_run, run_uuid))
 	timer.daemon = True
 	timer.start()
 	return timer
@@ -1070,8 +1076,8 @@ def serialize_stats(profiler) -> list[dict]:
 	"""Extract per-line records from a ``LineProfiler`` instance.
 
 	Output shape matches the ``samples`` batch element expected by
-	``aggregate_samples``: one dict per timed line with file/qualname/lineno
-	and (hits, total_us). Returns ``[]`` for None or empty profilers.
+	``aggregate_samples``: one dict per timed line with file/qualname/first_lineno/
+	lineno and (hits, total_us). Returns ``[]`` for None or empty profilers.
 	"""
 	if profiler is None:
 		return []
@@ -1083,7 +1089,7 @@ def serialize_stats(profiler) -> list[dict]:
 	# Convert whatever unit `time` is in to microseconds.
 	us_factor = unit / 1e-6  # 1.0 when unit is microseconds
 	samples: list[dict] = []
-	for (filename, _start_lineno, qualname), entries in (stats.timings or {}).items():
+	for (filename, first_lineno, qualname), entries in (stats.timings or {}).items():
 		for entry in entries:
 			# line_profiler tuples vary across versions; first three fields
 			# are always (lineno, hits, time).
@@ -1091,6 +1097,7 @@ def serialize_stats(profiler) -> list[dict]:
 			samples.append({
 				"file": filename,
 				"qualname": qualname,
+				"first_lineno": int(first_lineno),
 				"lineno": int(lineno),
 				"hits": int(hits),
 				"total_us": int(round(float(time_value) * us_factor)),
