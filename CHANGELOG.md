@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.202] - 2026-12-30
+
+### Fixed
+
+- Security: the AI fix safety check now blocks a database schema change that is split over several strings. A saved answer that contains one is withheld with the usual notice.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
