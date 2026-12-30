@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.242] - 2026-12-31
+
+### Fixed
+
+- The widget now says No data for a session without requests, also when it learns the result by polling.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

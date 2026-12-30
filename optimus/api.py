@@ -866,14 +866,17 @@ def _pill_state_for(user: str, session_uuid: str, run_uuid: str | None, active: 
 	row = frappe.get_all(
 		"Optimus Session",
 		filters={"session_uuid": session_uuid, "user": user},
-		fields=["name", "session_uuid", "status", "started_at"],
+		fields=["name", "session_uuid", "status", "started_at", "total_requests"],
 		limit=1,
 	)
 	if not row:
 		return {"phase": "idle"}
 	docname, status = row[0]["name"], row[0]["status"]
 	if not run_uuid:
-		return _pill_payload("session", session_uuid, docname, status, ended=_row_ended(user, row[0], active))
+		out = _pill_payload("session", session_uuid, docname, status, ended=_row_ended(user, row[0], active))
+		if status == "Ready" and not row[0].get("total_requests"):
+			out["empty"] = True  # as the realtime event says it
+		return out
 	run = frappe.get_all(
 		"Optimus Phase Two Run",
 		filters={"parent": docname, "parenttype": "Optimus Session", "run_uuid": run_uuid},
