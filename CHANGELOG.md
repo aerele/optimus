@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.198] - 2026-12-30
+
+### Added
+
+- A two-minute narrated demo video (`docs/demo/sales-invoice-demo.mp4`), linked from a new Demo section in the README: installing and setting up Optimus, profiling a slow Sales Invoice save and submit, reading the Optimus report, line-profiling the hottest function and the Claude CLI suggesting the fix.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

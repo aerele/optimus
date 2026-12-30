@@ -8,6 +8,7 @@
 
 ## Table of contents
 
+- [Demo](#demo)
 - [What it is](#what-it-is)
 - [What it isn't](#what-it-isnt)
 - [Install](#install)
@@ -32,6 +33,14 @@
 - [Development](#development)
 - [Contributing](#contributing)
 - [License](#license)
+
+---
+
+## Demo
+
+A two-minute narrated walkthrough: installing and setting up Optimus, profiling a slow Sales Invoice *save → submit*, reading the Optimus report, line-profiling the hottest function and letting the Claude CLI suggest the fix.
+
+▶️ **[Watch the demo](./docs/demo/sales-invoice-demo.mp4)** (2:39, with narration)
 
 ---
 
