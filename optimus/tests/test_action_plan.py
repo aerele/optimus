@@ -69,7 +69,7 @@ class TestVerbTitles:
 
 	def test_hook_bottleneck_uses_speed_up_verb(self):
 		out = renderer._build_action_plan([_f(finding_type="Hook Bottleneck")])
-		assert out[0]["title"] == "Speed up the doc-event hook"
+		assert out[0]["title"] == "Speed up the slow code in this doc event"
 
 	def test_missing_index_uses_add_verb(self):
 		out = renderer._build_action_plan([_f(finding_type="Missing Index")])
