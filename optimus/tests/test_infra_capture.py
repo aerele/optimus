@@ -167,6 +167,45 @@ def test_the_queue_client_behind_sentinels_has_the_same_limits(monkeypatch):
 	assert all(n["retry"]._retries == 0 for n in nodes)
 
 
+def test_a_unix_socket_queue_is_read_without_a_connect_timeout(monkeypatch):
+	"""redis-py 4.5.5, which Frappe 15 pins, refuses ``socket_connect_timeout`` for a unix socket."""
+	from optimus import infra_capture
+
+	_install_queue_stubs(monkeypatch, None, "unix:///var/run/redis/queue.sock?db=2")
+
+	kwargs = infra_capture._queue_client().connection_pool.connection_kwargs
+
+	assert kwargs["path"] == "/var/run/redis/queue.sock"
+	assert kwargs["socket_timeout"] == 0.5 and "socket_connect_timeout" not in kwargs
+
+
+@pytest.mark.parametrize("setting", [
+	"redis_queue_master_service",
+	"redis_queue_sentinel_username",
+	"redis_queue_sentinel_password",
+	"redis_queue_master_username",
+	"redis_queue_master_password",
+])
+def test_another_queue_behind_the_same_sentinels_gets_its_own_client(monkeypatch, setting):
+	"""Two sites of one worker can name other services or logins on the same nodes."""
+	import frappe
+
+	from optimus import infra_capture
+
+	_install_queue_stubs(monkeypatch, None)
+	frappe.conf.update({
+		"redis_queue_sentinel_enabled": 1,
+		"redis_queue_sentinels": ["10.0.0.1:26379"],
+		"redis_queue_master_service": "queue-master",
+	})
+	first = infra_capture._queue_client()
+	assert infra_capture._queue_client() is first
+
+	frappe.conf[setting] = "other"
+
+	assert infra_capture._queue_client() is not first
+
+
 def test_rq_depth_gives_up_at_the_first_queue_that_fails(monkeypatch):
 	"""The client connects lazily, so a down server is first seen by the count."""
 	from optimus import infra_capture

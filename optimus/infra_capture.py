@@ -48,6 +48,13 @@ _cpu_primed = False
 
 # The queue depth is read inside a recorded request, so a hung queue Redis may not hold it.
 _QUEUE_TIMEOUTS = {"socket_timeout": 0.5, "socket_connect_timeout": 0.5}
+_SENTINEL_SETTINGS = (
+	"redis_queue_master_service",
+	"redis_queue_sentinel_username",
+	"redis_queue_sentinel_password",
+	"redis_queue_master_username",
+	"redis_queue_master_password",
+)
 _queue_clients: dict = {}
 
 
@@ -198,13 +205,23 @@ def _queue_client():
 	sentinel = conf.get("redis_queue_sentinel_enabled")
 	where = conf.get("redis_queue_sentinels" if sentinel else "redis_queue")
 	key = (bool(sentinel), str(where), username, password)
+	if sentinel:
+		key += tuple(str(conf.get(name)) for name in _SENTINEL_SETTINGS)
 	client = _queue_clients.get(key)
 	if client is None:
 		client = _queue_clients[key] = (
 			_sentinel_master(conf, username, password) if sentinel
-			else Redis.from_url(where, username=username, password=password, **_QUEUE_TIMEOUTS)
+			else Redis.from_url(where, username=username, password=password, **_url_timeouts(where))
 		)
 	return client
+
+
+def _url_timeouts(url) -> dict:
+	"""The limits for ``url``. redis-py before 5 takes no connect timeout for a unix socket,
+	where ``socket_timeout`` covers the connect too."""
+	if str(url).lower().startswith("unix://"):
+		return {"socket_timeout": _QUEUE_TIMEOUTS["socket_timeout"]}
+	return _QUEUE_TIMEOUTS
 
 
 def _sentinel_master(conf, username, password):
