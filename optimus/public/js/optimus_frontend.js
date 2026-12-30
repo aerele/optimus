@@ -11,7 +11,8 @@
 // X-Optimus-Recording-Id response header (i.e. there's an active
 // profiler session). Buffers in memory and flushes to
 // optimus.api.submit_frontend_metrics at stop time (via
-// frappe.call) or at beforeunload (via navigator.sendBeacon).
+// frappe.call) or at beforeunload (via navigator.sendBeacon, with
+// frappe.call for what the beacon cannot take).
 //
 // Design principle: wrap WHATWG primitives (window.fetch, XHR), not
 // Frappe APIs, so instrumentation survives future Frappe upgrades.
@@ -28,7 +29,9 @@
 	var SOFT_CAP_VITALS = { cls: 100, lcp: 20, fcp: 5, navigation: 5 };
 	var SOFT_CAP_VITALS_OTHER = 10;
 	var WATCHDOG_FLUSH_MS = 60000;
-	var WATCHDOG_XHR_THRESHOLD = 200;
+	var WATCHDOG_XHR_THRESHOLD = 100;
+	// Browsers refuse a beacon over 64 KiB.
+	var BEACON_MAX_BYTES = 60 * 1024;
 
 	var xhrBuffer = [];
 	var vitalsBuffer = [];
@@ -256,55 +259,77 @@
 		return null;
 	}
 
+	function metricsJson(session_uuid, xhr, vitals) {
+		return JSON.stringify({ session_uuid: session_uuid, xhr: xhr, vitals: vitals });
+	}
+
+	// Sends one beacon with the vitals and the newest XHR rows that fit in it.
+	// Returns the number of rows it took, or null if the browser did not take it.
+	function sendAsBeacon(session_uuid, xhr, vitals) {
+		var n = xhr.length;
+		for (;;) {
+			// slice(-n) would return every row for n = 0.
+			var body = metricsJson(session_uuid, xhr.slice(xhr.length - n), vitals);
+
+			// CRITICAL: the server endpoint signature is
+			//   submit_frontend_metrics(payload: str)
+			// where `payload` is the stringified inner JSON.
+			//
+			// For frappe.call this is automatic: args:{payload: body}
+			// becomes form-encoded kwargs and the function receives
+			// payload="<json string>".
+			//
+			// For sendBeacon we're sending raw body bytes as
+			// application/json. Frappe's request handler parses the
+			// JSON body and spreads its top-level keys as form_dict
+			// entries, which become kwargs on the endpoint. So we
+			// MUST wrap our inner JSON as {"payload": body} at the
+			// outer level, or the server would see
+			// submit_frontend_metrics(session_uuid=..., xhr=..., vitals=...)
+			// which doesn't match the signature and fails with
+			// TypeError. Earlier versions shipped without this wrap
+			// and the beacon path silently dropped every payload.
+			// A beacon cannot set headers, so the CSRF token rides in the body.
+			var beaconBody = JSON.stringify({ payload: body, csrf_token: frappe.csrf_token });
+
+			var size = measureBytes(beaconBody);
+			if (size <= BEACON_MAX_BYTES || n === 0) break;
+			n = Math.min(n - 1, Math.floor(n * BEACON_MAX_BYTES / size));
+		}
+		try {
+			var queued = navigator.sendBeacon(
+				"/api/method/optimus.api.submit_frontend_metrics",
+				new Blob([beaconBody], { type: "application/json" })
+			);
+			return queued ? n : null;
+		} catch (e) {
+			return null;
+		}
+	}
+
 	function flush(opts) {
 		opts = opts || {};
 		if (xhrBuffer.length === 0 && vitalsBuffer.length === 0) return;
 		var session_uuid = currentSessionUuid();
 		if (!session_uuid) return;
 
-		var payload = {
-			session_uuid: session_uuid,
-			xhr: xhrBuffer.splice(0),
-			vitals: vitalsBuffer.splice(0),
-		};
-
-		var body = JSON.stringify(payload);
-
-		// CRITICAL: the server endpoint signature is
-		//   submit_frontend_metrics(payload: str)
-		// where `payload` is the stringified inner JSON.
-		//
-		// For frappe.call this is automatic: args:{payload: body}
-		// becomes form-encoded kwargs and the function receives
-		// payload="<json string>".
-		//
-		// For sendBeacon we're sending raw body bytes as
-		// application/json. Frappe's request handler parses the
-		// JSON body and spreads its top-level keys as form_dict
-		// entries, which become kwargs on the endpoint. So we
-		// MUST wrap our inner JSON as {"payload": body} at the
-		// outer level, or the server would see
-		// submit_frontend_metrics(session_uuid=..., xhr=..., vitals=...)
-		// which doesn't match the signature and fails with
-		// TypeError. Earlier versions shipped without this wrap
-		// and the beacon path silently dropped every payload.
-		// A beacon cannot set headers, so the CSRF token rides in the body.
-		var beaconBody = JSON.stringify({ payload: body, csrf_token: frappe.csrf_token });
+		var xhr = xhrBuffer.splice(0);
+		var vitals = vitalsBuffer.splice(0);
 
 		if (opts.sync && typeof navigator !== "undefined" && navigator.sendBeacon) {
-			try {
-				navigator.sendBeacon(
-					"/api/method/optimus.api.submit_frontend_metrics",
-					new Blob([beaconBody], { type: "application/json" })
-				);
-				return;
-			} catch (e) { /* fall through to frappe.call */ }
+			var sent = sendAsBeacon(session_uuid, xhr, vitals);
+			if (sent !== null) {
+				if (sent === xhr.length) return;
+				// Post the older rows the beacon had no room for.
+				xhr = xhr.slice(0, xhr.length - sent);
+				vitals = [];
+			}
 		}
 
 		try {
 			frappe.call({
 				method: "optimus.api.submit_frontend_metrics",
-				args: { payload: body },
+				args: { payload: metricsJson(session_uuid, xhr, vitals) },
 			});
 		} catch (e) { /* last-ditch nothing more we can do */ }
 	}
