@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.201] - 2026-12-30
+
+### Fixed
+
+- Security: the title of a session is shown as plain text in the "Profiler started" message.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
