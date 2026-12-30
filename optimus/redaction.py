@@ -227,10 +227,15 @@ def _redact_container(payload, extra_keys: tuple[str, ...], depth: int, walk: _W
 				out[k] = f"<REDACTED:{k}>"
 			else:
 				out[k] = _redact(v, extra_keys, depth + 1, walk)
-		# set_value style args: the secret sits under "value", named by "fieldname".
-		field = out.get("fieldname")
-		if "value" in out and is_sensitive_key(field, extra=extra_keys):
-			out["value"] = f"<REDACTED:{field}>"
+		# Name / value rows (set_value args, webhook headers, API parameters): the secret
+		# sits under the value key, named by the other one.
+		header_row = out.get("doctype") == "Webhook Header"
+		for name_key, value_key in (("fieldname", "value"), *_KEY_VALUE_PAIRS):
+			name = out.get(name_key)
+			if value_key in out and (
+				is_sensitive_key(name, extra=extra_keys) or (header_row and is_secret_header_name(name))
+			):
+				out[value_key] = f"<REDACTED:{name}>"
 		return out
 	items = [_redact(item, extra_keys, depth + 1, walk) for item in payload]
 	if isinstance(payload, list):
