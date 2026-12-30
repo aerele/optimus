@@ -37,6 +37,22 @@ def build_function_index(runs: list[tuple[str, list]]) -> dict:
 	return index
 
 
+def find_function(index: dict, filename: str, name: str) -> dict | None:
+	"""The entry for a callsite, or None. An entry marked ``collides`` is returned as it is.
+
+	A callsite with a parent folder is matched on it too; a bare filename on the basename alone.
+	"""
+	folder = os.path.basename(os.path.dirname(filename.rstrip("/")))
+	prefix = (folder, os.path.basename(filename)) if folder else (os.path.basename(filename),)
+	entry = index.get((*prefix, name))
+	if entry is None:
+		entry = index.get((*prefix, name.rsplit(".", 1)[-1]))
+		# Both qualified but different (Bar.process vs Foo.process): another function.
+		if entry is not None and "." in name and "." in entry["qualname"] and name != entry["qualname"]:
+			entry = None
+	return entry
+
+
 def num(value) -> float:
 	try:
 		return float(value or 0)
