@@ -446,6 +446,45 @@ class TestBeforeJob:
 		# Dropped from recording, but still tracked on its own session so the report lists it.
 		assert env.bg_started == [("old", "m")]
 
+	def _job_queued_after_a_user_switch(self, env, monkeypatch):
+		# Alice records; the job runs as the user that was current when it was queued.
+		env.store.meta["s1"] = {"user": "alice@example.com"}
+		monkeypatch.setattr(frappe, "session", types.SimpleNamespace(user="Administrator"), raising=False)
+		hc.before_job(method="m", kwargs={"_profiler_session_id": "s1"})
+
+	def test_job_queued_after_a_user_switch_is_recorded(self, env, monkeypatch):
+		env.store.active["alice@example.com"] = "s1"
+
+		self._job_queued_after_a_user_switch(env, monkeypatch)
+
+		assert env.recorded == [{"force": True}]
+		assert env.local.optimus_session_id == "s1"
+
+	def test_that_job_is_recorded_even_when_the_switched_to_user_is_recording_too(self, env, monkeypatch):
+		env.store.active["alice@example.com"] = "s1"
+		env.store.active["Administrator"] = "s-admin"
+
+		self._job_queued_after_a_user_switch(env, monkeypatch)
+
+		assert env.local.optimus_session_id == "s1"
+
+	def test_that_job_is_dropped_once_the_recording_user_started_a_newer_session(self, env, monkeypatch):
+		env.store.active["alice@example.com"] = "s2"
+		env.store.draining.add("s1")
+
+		self._job_queued_after_a_user_switch(env, monkeypatch)
+
+		assert env.recorded == []
+		assert not hasattr(env.local, "optimus_session_id")
+
+	def test_skip_users_still_applies_to_the_jobs_own_user(self, env, monkeypatch):
+		env.store.active["alice@example.com"] = "s1"
+		env.skip_users = ["Administrator"]
+
+		self._job_queued_after_a_user_switch(env, monkeypatch)
+
+		assert env.recorded == []
+
 	def test_late_job_is_recorded_while_the_stopped_session_is_draining(self, env):
 		env.store.draining.add("s1")  # user has no active session any more
 
