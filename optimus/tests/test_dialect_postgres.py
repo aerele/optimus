@@ -15,8 +15,17 @@ from dataclasses import asdict
 
 import pytest
 
-from optimus.dbdialect.base import PlanTable
+from optimus import safe_call
+from optimus.dbdialect.base import PG_TABLE_ROWS_KEY, PlanTable
 from optimus.dbdialect.postgres import PostgresDialect
+
+
+@pytest.fixture(autouse=True)
+def _own_catalog_memo(monkeypatch):
+	"""The table sizes are remembered on ``frappe.local`` for one job; each test is its own job."""
+	import frappe
+
+	monkeypatch.setattr(frappe.local, "optimus_pg_table_rows", {}, raising=False)
 
 
 def _install_db(monkeypatch, sql_fn):
@@ -83,6 +92,96 @@ class TestRunExplain:
 		_install_db(monkeypatch, boom)
 		p = PostgresDialect().run_explain("bad")
 		assert p.ok is False and p.tables == []
+
+
+# --- the rows a Seq Scan reads -----------------------------------------------
+
+# tabA and tabB are scanned in full, tabC and tabA again through an index, under a sort.
+_TWO_SCAN_PLAN = [{"Plan": {"Node Type": "Sort", "Plan Rows": 3, "Plans": [{"Node Type": "Hash Join", "Plans": [
+	{"Node Type": "Seq Scan", "Relation Name": "tabA", "Plan Rows": 3},
+	{"Node Type": "Seq Scan", "Relation Name": "tabB", "Plan Rows": 7},
+	{"Node Type": "Index Scan", "Relation Name": "tabC", "Index Name": "tabC_pkey", "Plan Rows": 2},
+	{"Node Type": "Index Scan", "Relation Name": "tabA", "Index Name": "tabA_pkey", "Plan Rows": 1},
+]}]}}]
+
+
+def _catalog_db(monkeypatch, sizes):
+	"""A database that answers every EXPLAIN with the two-scan plan and every catalog lookup with
+	``sizes`` (an exception to raise instead). Returns the parameters of the lookups."""
+	lookups = []
+
+	def sql(query, params=None, **kwargs):
+		if query.startswith("EXPLAIN"):
+			return [(_TWO_SCAN_PLAN,)]
+		assert "pg_class" in query and "reltuples" in query and "relnamespace" in query
+		lookups.append(params)
+		if isinstance(sizes, Exception):
+			raise sizes
+		return [{"relname": name, "reltuples": rows} for name, rows in sizes.items()]
+
+	_install_db(monkeypatch, sql)
+	return lookups
+
+
+class TestSeqScanRows:
+	def test_each_scanned_table_reports_its_own_size(self, monkeypatch):
+		import frappe
+
+		monkeypatch.setattr(frappe, "conf", {"db_schema": "tenant"}, raising=False)
+		lookups = _catalog_db(monkeypatch, {"tabA": 5_000_000.0, "tabB": 900.0})
+		a, b, c, a_by_key = PostgresDialect().run_explain("q").tables
+		assert lookups == [(("tabA", "tabB"), "tenant")]  # the scanned tables, in the site's schema
+		assert (a.rows_examined, a.rows_out, a.raw[PG_TABLE_ROWS_KEY]) == (5_000_000, 3, 5_000_000)
+		assert (b.rows_examined, b.rows_out, b.raw[PG_TABLE_ROWS_KEY]) == (900, 7, 900)
+		assert a.raw["Plan Rows"] == 3 and a.sort_without_index
+		# An index scan reads what it returns, also on a table that another node scans in full.
+		assert (c.rows_examined, c.rows_out) == (2, 2) and PG_TABLE_ROWS_KEY not in c.raw
+		assert (a_by_key.table, a_by_key.rows_examined) == ("tabA", 1)
+		assert PG_TABLE_ROWS_KEY not in a_by_key.raw
+
+	def test_a_table_never_analysed_shows_the_planner_row_count(self, monkeypatch):
+		_catalog_db(monkeypatch, {"tabA": -1.0, "tabB": 0.0})
+		a, b, *_ = PostgresDialect().run_explain("q").tables
+		assert (a.rows_examined, b.rows_examined) == (3, 7)
+		assert PG_TABLE_ROWS_KEY not in a.raw and PG_TABLE_ROWS_KEY not in b.raw
+
+	def test_the_sizes_are_looked_up_once_per_job(self, monkeypatch):
+		import frappe
+
+		lookups = _catalog_db(monkeypatch, {"tabA": 500.0, "tabB": 900.0})
+		dialect = PostgresDialect()  # one adapter serves every job of the process
+		plans = [dialect.run_explain("q") for _ in range(3)]
+		assert len(lookups) == 1 and plans[-1].tables[0].rows_examined == 500
+
+		frappe.local.optimus_pg_table_rows = {}  # the next job
+		dialect.run_explain("q")
+		assert len(lookups) == 2
+
+	def test_a_failed_lookup_is_tried_once_and_logged_as_an_error(self, monkeypatch):
+		import frappe
+
+		lines = []
+		monkeypatch.setattr(frappe, "logger", lambda *a, **k: types.SimpleNamespace(
+			error=lambda text: lines.append(("error", text)),
+			warning=lambda text: lines.append(("warning", text)),
+		), raising=False)
+		lookups = _catalog_db(monkeypatch, RuntimeError("permission denied"))
+		plans = [PostgresDialect().run_explain("q") for _ in range(3)]
+		assert len(lookups) == 1
+		assert all(p.ok and p.tables[0].rows_examined == 3 for p in plans)
+		assert lines == [(
+			"error",
+			"optimus: could not read the size of tabA, tabB (RuntimeError); scans show the planner's row count",
+		)]
+
+	def test_a_job_timeout_escapes_the_size_lookup(self, monkeypatch):
+		class _JobTimeout(Exception):
+			pass
+
+		monkeypatch.setattr(safe_call, "job_timeout_types", lambda: (_JobTimeout,))
+		_catalog_db(monkeypatch, _JobTimeout("deadline"))
+		with pytest.raises(_JobTimeout):
+			PostgresDialect().run_explain("q")
 
 
 # --- catalog introspection ---------------------------------------------------

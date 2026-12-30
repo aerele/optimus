@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.209] - 2026-12-30
+
+### Changed
+
+- On PostgreSQL, a full table scan now shows about how many rows the table holds, estimated from the table statistics, instead of how many rows the query was expected to return. Some findings get a higher severity. When the size of the table is not known, the text is as before.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
