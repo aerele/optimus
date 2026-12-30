@@ -5,7 +5,14 @@
 pure merge step that turns per-request line_profiler stats into the
 analyzer's input shape."""
 
-from optimus.line_profile import capture, diff
+import importlib
+import sys
+import textwrap
+
+import pytest
+
+from optimus.line_profile import capture, diff, picker
+from optimus.renderer import source as renderer_source
 
 
 def _pick(dotted_path: str, file: str, lines: list[tuple[int, str]]) -> dict:
@@ -196,3 +203,107 @@ class TestSerializeStats:
 
 		assert samples[0]["hits"] == 4
 		assert samples[0]["total_us"] == 800
+
+	def test_first_line_of_the_function_is_kept(self):
+		stats = _FakeStats(timings={("/p/x.py", 10, "Base.method"): [(11, 5, 2000)]})
+
+		(sample,) = capture.serialize_stats(_FakeProfiler(stats))
+
+		assert sample["first_lineno"] == 10
+
+
+def _timed(first_lineno: int, lineno: int, total_us: int, *, file: str = "/p/m.py", qualname: str = "q") -> dict:
+	return {**_sample(file, qualname, lineno, hits=1, total_us=total_us), "first_lineno": first_lineno}
+
+
+class TestSamplesMatchTheirFunction:
+	"""A sample belongs to a pick by file and first line, never by its label: an inherited method is
+	sampled under its base class's name."""
+
+	# make() at lines 1 to 4 encloses the closure api() at lines 2 to 4; the two overlap.
+	PICKS = [
+		_pick("m.make", "/p/m.py", [(n, "x") for n in (1, 2, 3, 4)]),
+		_pick("m.api", "/p/m.py", [(n, "x") for n in (2, 3, 4)]),
+	]
+
+	def _totals(self, samples, picks=None):
+		results = capture.aggregate_samples([samples], picks or self.PICKS)
+		return [sum(line["total_ms"] for line in result["lines"]) for result in results]
+
+	def test_a_base_class_label_counts_for_the_inherited_pick(self):
+		pick = _pick("m.Child.method", "/p/m.py", [(2, "def method(self):"), (3, "pass")])
+
+		assert self._totals([_timed(2, 3, 900_000, qualname="Base.method")], [pick]) == [900.0]
+
+	def test_an_enclosing_pick_and_its_closure_each_keep_their_own_time(self):
+		assert self._totals([_timed(1, 2, 1000), _timed(2, 3, 900_000)]) == [1.0, 900.0]
+
+	def test_two_picks_of_one_inherited_function_give_one_result(self):
+		# Both resolve to Base.run; a result each would count its time twice and report a class that never ran.
+		lines = [(2, "def run(self):"), (3, "pass")]
+		picks = [_pick("m.ChildA.run", "/p/m.py", lines), _pick("m.ChildB.run", "/p/m.py", lines)]
+
+		results = capture.aggregate_samples([[_timed(2, 3, 900_000, qualname="Base.run")]], picks)
+
+		assert [r["dotted_path"] for r in results] == ["m.ChildA.run"]
+		assert sum(line["total_ms"] for line in results[0]["lines"]) == 900.0
+
+	def test_the_same_line_of_another_file_does_not_count(self):
+		assert self._totals([_timed(2, 3, 900_000, file="/p/other.py")]) == [0.0, 0.0]
+
+	def test_a_batch_stored_without_the_first_line_still_counts(self):
+		old = _sample("/p/m.py", "api", 3, hits=1, total_us=900_000)
+
+		assert self._totals([old], self.PICKS[1:]) == [900.0]
+
+	@pytest.mark.parametrize("first_lineno", [0, -1, "2", 2.0, True])
+	def test_a_malformed_first_line_is_refused(self, first_lineno):
+		with pytest.raises(capture.CaptureInputError):
+			capture.aggregate_samples([[_timed(first_lineno, 3, 1)]], self.PICKS)
+
+
+def test_an_inherited_method_pick_receives_hits_from_the_real_profiler(tmp_path, monkeypatch):
+	pytest.importorskip("line_profiler")
+	pkg = tmp_path / "inherit_app"
+	pkg.mkdir()
+	(pkg / "__init__.py").write_text("")
+	(pkg / "base.py").write_text(textwrap.dedent("""
+		class StatusUpdater:
+			def validate_qty(self):
+				total = 0
+				for i in range(5):
+					total += i
+				return total
+	"""))
+	(pkg / "invoice.py").write_text(textwrap.dedent("""
+		from inherit_app.base import StatusUpdater
+
+		class SalesInvoice(StatusUpdater):
+			pass
+	"""))
+	monkeypatch.syspath_prepend(str(tmp_path))
+	importlib.invalidate_caches()
+	monkeypatch.setattr(renderer_source, "_installed_apps", lambda: {"inherit_app"})
+	try:
+		resolved = picker.resolve_freeform("inherit_app.invoice.SalesInvoice.validate_qty")
+		assert resolved["eligible"], resolved
+		fn = capture._resolve_attr(resolved["dotted_path"])
+		lines, reason = capture._pick_source(fn)
+		assert reason is None, reason
+		pick = {**capture._pick_meta({**resolved, "source": "freeform"}), "source_lines": lines}
+
+		monkeypatch.setattr(capture, "_get_or_resolve_picks", lambda run: [fn])
+		profiler = capture.make_profiler("inherit-run")
+		module = sys.modules["inherit_app.invoice"]
+		profiler.enable_by_count()
+		try:
+			assert module.SalesInvoice().validate_qty() == 10
+		finally:
+			profiler.disable_by_count()
+		samples = capture.serialize_stats(profiler)
+	finally:
+		for name in [n for n in sys.modules if n.startswith("inherit_app")]:
+			del sys.modules[name]
+
+	(result,) = capture.aggregate_samples([samples], [pick])
+	assert sum(line["hits"] for line in result["lines"]) > 0, sorted({s["qualname"] for s in samples})

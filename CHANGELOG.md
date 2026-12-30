@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.212] - 2026-12-30
+
+### Fixed
+
+- Line profiling now shows times for methods that a class inherits. A function that you pick through two classes is reported once, under the first pick.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
