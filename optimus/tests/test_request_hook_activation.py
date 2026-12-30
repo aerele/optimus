@@ -273,3 +273,125 @@ def test_a_failing_stop_never_leaves_the_hook(env, monkeypatch, hook):
 	_next_request("Guest")
 
 	hook()
+
+
+# ---------------------------------------------------------------------------
+# A user set after before_request
+# ---------------------------------------------------------------------------
+
+
+def test_auth_hooks_hold_only_the_phase_1_hook():
+	"""A cached hooks list can be newer than a running worker's code, so no new path goes here."""
+	assert hooks.auth_hooks == ["optimus.hooks_callbacks.before_request"]
+	assert set(hooks.auth_hooks) <= set(hooks.before_request)
+
+
+@pytest.mark.parametrize(
+	"before,after,expected",
+	[(BOB, None, (1, 1)), ("Guest", None, (0, 0)), ("Guest", BOB, (1, 1))],
+	ids=["cookie", "guest", "token"],
+)
+def test_a_request_without_a_session_costs_one_get_per_feature(env, before, after, expected):
+	_request(before, after)
+
+	assert (len(env.store.reads), len(env.cache.reads)) == expected
+	assert env.recorders == 0 and env.made == []
+
+
+@pytest.mark.parametrize("before", [ALICE, "Guest"], ids=["cookie", "token"])
+def test_the_recording_users_request_gets_one_recorder(env, before):
+	_request(before, ALICE)
+
+	assert env.recorders == 1 and len(env.profilers) == 1
+	assert frappe.local.optimus_session_id == "s1"
+
+
+@pytest.mark.parametrize("before", [BOB, "Guest"], ids=["cookie", "token"])
+def test_line_profiling_starts_once(env, before):
+	_arm_line_run(env, BOB)
+
+	_request(before, BOB)
+
+	assert env.made == ["run-1"] and env.line_profilers[0].enabled == 1
+	_finish()
+	assert env.line_profilers[0].enabled == 0 and lp_capture.active_profiler_count() == 0
+
+
+def test_a_user_change_without_a_session_starts_the_new_users_line_profiling(env):
+	_arm_line_run(env, BOB)
+
+	_request("carol@example.com", BOB)
+
+	assert env.made == ["run-1"]
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_the_line_hook_builds_a_profiler_at_most_once_per_request(env, available):
+	env.line_profiler_available = available
+	_arm_line_run(env, ALICE)
+	_next_request()
+
+	lp_hooks.before_request_line_profile()
+	lp_hooks.before_request_line_profile()
+
+	assert env.made == ["run-1"]
+
+
+def test_the_first_line_hook_of_a_request_ignores_a_profiler_left_on_local(env):
+	"""Only the second run, for a user set later, spares a started profiler."""
+	_arm_line_run(env, ALICE)
+	_next_request()
+	frappe.local._lp_profiler = _LineProfiler()
+
+	lp_hooks.before_request_line_profile()
+
+	assert env.made == ["run-1"] and env.line_profilers[0].enabled == 1
+
+
+def test_a_user_change_never_replaces_a_started_line_profiler(env):
+	_arm_line_run(env, BOB, "run-bob")
+	_arm_line_run(env, "carol@example.com", "run-carol")
+
+	_request(BOB, "carol@example.com")
+
+	assert env.made == ["run-bob"] and frappe.local._lp_run_uuid == "run-bob"
+
+
+def test_a_user_change_during_a_recording_does_not_move_it(env):
+	env.store.active[BOB] = "s2"
+
+	_request(ALICE, BOB)
+
+	assert frappe.local.optimus_session_id == "s1" and env.recorders == 1
+
+
+def test_the_user_markers_do_not_outlive_the_request(env):
+	_request(ALICE)
+
+	_finish()
+
+	assert not hasattr(frappe.local, "optimus_checked_user")
+	assert frappe.local._lp_checked_user is None
+
+
+@pytest.mark.parametrize("after", [None, ALICE], ids=["cookie", "token"])
+def test_a_failing_session_store_never_leaves_a_hook(env, after):
+	env.store.broken = True
+
+	_request("Guest" if after else ALICE, after)
+
+	assert env.recorders == 0
+
+
+def test_a_failing_line_hook_never_leaves_the_auth_hook(env, monkeypatch):
+	def fail():
+		raise RuntimeError("line hook failed")
+
+	_next_request("Guest")
+	hc.before_request()
+	monkeypatch.setattr(lp_hooks, "before_request_line_profile", fail)
+	frappe.session.user = ALICE
+
+	_run_hooks(hooks.auth_hooks)
+
+	assert env.recorders == 1

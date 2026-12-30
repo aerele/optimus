@@ -99,6 +99,10 @@ before_request = [
 	"optimus.hooks_callbacks.before_request",
 	"optimus.line_profile.hooks.before_request_line_profile",
 ]
+# API key, Basic and OAuth requests get their user only after before_request, so the phase-1 hook
+# runs again here. Never put a NEW dotted path here: Frappe calls these with no try on every
+# request, and the cached hooks list can be newer than the code of a running worker.
+auth_hooks = before_request[:1]
 after_request = [
 	"optimus.hooks_callbacks.after_request",
 	"optimus.line_profile.hooks.after_request_line_profile",
