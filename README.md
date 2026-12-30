@@ -169,7 +169,7 @@ redacted: SQL literals, URLs and stack traces are all in the file.
 
 | Aspect | Behavior |
 |---|---|
-| SQL literals | Preserved verbatim, except values of columns in the default sensitive list and in *Sensitive SQL Columns*, which are redacted at capture |
+| SQL literals | Preserved verbatim, except values of columns in the default sensitive list and in *Sensitive SQL Columns*, the row names of OAuth tokens and authorization codes (Frappe names those rows by the secret) and webhook header values in a Webhook's change history, which are redacted at capture |
 | Headers + form data | Values under sensitive keys (`Authorization`, `Cookie`, CSRF, anything matching `password\|secret\|token\|api[-_]?key\|...`) become `<REDACTED:keyname>` at capture (SQL literals of sensitive columns become `'<REDACTED>'`) |
 | User notes | bleach-sanitized HTML (strips `<script>`, `onclick`, `javascript:` URLs) |
 | Permission gate | `File.has_permission` hook: System Manager or the recording user (direct `/private/files` downloads bypass it, see above) |

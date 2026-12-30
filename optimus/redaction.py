@@ -227,15 +227,61 @@ def _redact_container(payload, extra_keys: tuple[str, ...], depth: int, walk: _W
 				out[k] = f"<REDACTED:{k}>"
 			else:
 				out[k] = _redact(v, extra_keys, depth + 1, walk)
-		# set_value style args: the secret sits under "value", named by "fieldname".
-		field = out.get("fieldname")
-		if "value" in out and is_sensitive_key(field, extra=extra_keys):
-			out["value"] = f"<REDACTED:{field}>"
+		# Name / value rows (set_value args, webhook headers, API parameters): the secret
+		# sits under the value key, named by the other one.
+		header_row = out.get("doctype") == "Webhook Header"
+		for name_key, value_key in (("fieldname", "value"), *_KEY_VALUE_PAIRS):
+			name = out.get(name_key)
+			# set_value names the column "value", not the header, so its value is masked whatever it is.
+			header_secret = header_row and (
+				name == "value" if name_key == "fieldname" else is_secret_header_name(name)
+			)
+			if value_key in out and (is_sensitive_key(name, extra=extra_keys) or header_secret):
+				out[value_key] = f"<REDACTED:{name}>"
+		if header_row and "fieldname" in out:
+			out["fieldname"] = _edit_json(out["fieldname"], _mask_header_fields)
+		# bulk_update names a header row by docname only, so its value could be any secret.
+		if header_row and "value" in out and not {"key", "fieldname"} & out.keys():
+			out["value"] = "<REDACTED:value>"
+		if out.get("fieldname") == "webhook_headers" and "value" in out:
+			out["value"] = _edit_json(out["value"], _mask_header_rows)
+		if "webhook_headers" in out:
+			out["webhook_headers"] = _edit_json(out["webhook_headers"], _mask_header_rows)
 		return out
 	items = [_redact(item, extra_keys, depth + 1, walk) for item in payload]
 	if isinstance(payload, list):
 		return _mask_filter_value(items, extra_keys)
 	return tuple(items) if isinstance(payload, tuple) else items
+
+
+def _edit_json(value, edit):
+	"""``value`` (a redacted copy, or its JSON text) after ``edit``, which changes an object in
+	place and says whether it did."""
+	if not isinstance(value, str):
+		edit(value)
+		return value
+	try:
+		parsed = json.loads(value)
+	except (ValueError, RecursionError):
+		return value
+	return json.dumps(parsed) if edit(parsed) else value
+
+
+def _mask_header_rows(rows) -> bool:
+	"""A Webhook's header rows, which a REST create or update sends without their ``doctype``."""
+	changed = False
+	for row in rows if isinstance(rows, list) else ():
+		if isinstance(row, dict) and "value" in row and is_secret_header_name(row.get("key")):
+			row["value"], changed = f"<REDACTED:{row['key']}>", True
+	return changed
+
+
+def _mask_header_fields(fields) -> bool:
+	"""The ``{column: value}`` form of set_value on a Webhook Header row."""
+	if not isinstance(fields, dict) or "value" not in fields:
+		return False
+	fields["value"] = "<REDACTED:value>"
+	return True
 
 
 _FILTER_OPERATORS = frozenset(
@@ -729,6 +775,8 @@ _COMPOUND_SQL_NAMES = (
 )
 _EXACT_SQL_NAMES = ("csrf", "cookie", "hash", "recovery", "sid", "sessiondata", "bank_party_account_number")
 DEFAULT_SENSITIVE_SQL_COLUMNS: tuple[str, ...] = _COMPOUND_SQL_NAMES + _EXACT_SQL_NAMES
+# Rows Frappe names by the secret itself (autoname ``field:access_token`` and the like).
+SECRET_NAMED_DOCTYPES = ("OAuth Bearer Token", "OAuth Authorization Code")
 
 # A string literal shaped like a stored secret is masked wherever it sits.
 _SECRET_SHAPE = re.compile(
@@ -886,10 +934,19 @@ def _names(extras: tuple[str, ...]) -> _Names:
 	return _Names(extras)
 
 
+def _statement_extras(sql: str) -> tuple[str, ...]:
+	"""Columns that hold a secret in this statement only."""
+	extras = ("name",) if any(f"tab{doctype}" in sql for doctype in SECRET_NAMED_DOCTYPES) else ()
+	# A Webhook's Version row lists a header change as ["value", old, new], which names no header.
+	if "tabVersion" in sql and "webhook_headers" in sql:
+		extras += ("value",)
+	return extras
+
+
 def sql_names_hit(sql: str, extra_columns: tuple[str, ...] = ()) -> bool:
 	"""True when ``sql`` names a sensitive column or holds a stored-secret value shape.
 	Short names (``sid``, ``otp``) must stand alone, so ``show_sidebar`` is not a hit."""
-	return _names(tuple(extra_columns or ())).hit(sql)
+	return _names((*(extra_columns or ()), *_statement_extras(sql))).hit(sql)
 
 
 # Statement grammar.
@@ -1533,8 +1590,10 @@ def redact_sql_outcome(
 	``dialect`` is ``"mariadb"``, ``"postgres"`` or None. With None the statement is read both
 	ways and omitted when the two readings disagree on a string.
 	"""
-	names = _names(tuple(extra_columns or ()))
-	if not sql_str or not names.hit(sql_str):
+	if not sql_str:
+		return sql_str, False
+	names = _names((*(extra_columns or ()), *_statement_extras(sql_str)))
+	if not names.hit(sql_str):
 		return sql_str, False
 	if len(sql_str) > MAX_REDACTED_SQL_CHARS or (dialect != "mariadb" and _has_many_dollar_tags(sql_str)):
 		return OMITTED_SQL, True

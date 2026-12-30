@@ -8,6 +8,13 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.200] - 2026-12-30
+
+### Fixed
+
+- Privacy: secrets saved as a name and a value in separate fields, such as webhook headers and API parameters, are now masked in recorded form data. This includes webhooks saved through the REST API, `set_value` and bulk updates of webhook header values.
+- Privacy: webhook header values are now also masked in the change history that Frappe writes when a Webhook is saved, and OAuth access tokens and authorization codes are masked in recorded SQL, because Frappe names those rows by the secret itself. Sessions analyzed before this version can still hold these values: delete those sessions, or let Session Retention remove them.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
