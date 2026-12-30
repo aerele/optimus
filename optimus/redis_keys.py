@@ -193,9 +193,9 @@ def lp_samples(run_uuid: str) -> str:
 
 
 def lp_budget_hit(run_uuid: str) -> str:
-	"""Per-run flag set when the per-pass sample budget is hit. Value:
-	the literal string ``"1"``. TTL: 3600s (explicit cap so a forgotten
-	flag doesn't outlive the run). Cleared by ``clear_budget_hit``."""
+	"""Per-run flag set when a request or job reaches the line profiling overhead
+	budget. Value: the literal string ``"1"``. TTL: 24 h, as long as the run's other
+	data (``line_profile.capture.DATA_TTL_SECONDS``). Cleared by ``clear_budget_hit``."""
 	return f"profiler:lp:budget_hit:{run_uuid}"
 
 

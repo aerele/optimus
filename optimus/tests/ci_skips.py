@@ -108,6 +108,12 @@ ALLOWED = (
 		"the real-RedisWrapper parameter is the bench drift canary; the v16-shaped twin runs here",
 	),
 	Row(
+		"test_line_profile_budget.py",
+		r"^real frappe is not importable",
+		1,
+		"the watchdog writes through Frappe's real RedisWrapper; the ContextVar twin runs here",
+	),
+	Row(
 		"test_worker_permission_cache.py",
 		r"real Frappe role cache",
 		2,

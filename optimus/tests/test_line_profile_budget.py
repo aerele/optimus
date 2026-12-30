@@ -10,13 +10,19 @@ sys.monitoring registration for the disengage path no real line_profiler
 enable, so line_profiler's process-global manager can't desync across tests).
 """
 
+import json
+import pickle
+import subprocess
 import sys
 import time
 import types
+from contextvars import ContextVar
+from pathlib import Path
 
 import frappe
 import pytest
 
+from optimus import safe_call
 from optimus.line_profile import capture as cap
 from optimus.line_profile import hooks as lp_hooks
 
@@ -31,8 +37,13 @@ class FakeCache:
 	def get_value(self, k):
 		return self.store.get(k)
 
-	def set_value(self, k, v, expires_in_sec=None):
-		self.store[k] = v
+	def make_key(self, k):
+		return k
+
+	def set(self, k, v, ex=None):
+		"""The raw write, which raises when Redis is down (``set_value`` would hide that)."""
+		self.store[k] = pickle.loads(v)
+		self.expires_in_sec = ex
 
 	def delete_value(self, k):
 		self.store.pop(k, None)
@@ -105,7 +116,20 @@ def test_disengage_stops_events_without_freeing_tool(env):
 		assert sys.monitoring.get_tool(PID) == "line_profiler"
 		# …but line tracing is disengaged so the flow runs at full speed.
 		assert sys.monitoring.get_events(PID) == 0
-	assert cap.budget_was_hit("r2") is True
+	# Before Python 3.12 nothing can be cut from the timer thread, so the run is not partial.
+	assert cap.budget_was_hit("r2") is HAS_MON
+
+
+@pytest.mark.parametrize("monitoring", [False, True], ids=["before python 3.12", "another tracer"])
+def test_a_run_whose_tracing_could_not_be_cut_is_not_marked_partial(env, monitoring):
+	"""Python 3.10 and 3.11, or ``LINE_PROFILER_CORE=legacy``: line_profiler traces with
+	``sys.settrace``, which the timer thread cannot stop, so the data is complete."""
+	if not monitoring:
+		env.monkeypatch.setattr(cap, "sys", types.SimpleNamespace())
+
+	cap._disengage_run("r7")
+
+	assert cap.budget_was_hit("r7") is False
 
 
 @pytest.mark.skipif(
@@ -146,6 +170,96 @@ def test_started_watchdog_disengages_after_budget(env):
 	assert sys.monitoring.get_tool(PID) == "line_profiler"  # not freed
 	assert sys.monitoring.get_events(PID) == 0  # tracing disengaged mid-request
 	assert cap.budget_was_hit("r3") is True
+
+
+# --------------------------------------------------------------------------
+# the timer thread writes the flag in the request's context
+# --------------------------------------------------------------------------
+
+_SITE = ContextVar("optimus_test_site")
+
+
+class SiteBoundCache(FakeCache):
+	"""Like Frappe's cache: a write needs the request's context, and records its expiry."""
+
+	def set(self, k, v, ex=None):
+		_SITE.get()  # LookupError on a thread that did not copy the request's context
+		super().set(k, v, ex=ex)
+
+
+def test_the_watchdog_thread_marks_the_run_in_the_requests_context(env):
+	cache = SiteBoundCache()
+	env.monkeypatch.setattr(frappe, "cache", cache, raising=False)
+	# No profiler is tracing here, so stand in for one that was cut.
+	env.monkeypatch.setattr(cap, "disengage_monitoring", lambda: True)
+	token = _SITE.set("site-a")
+	try:
+		cap.start_overhead_watchdog("r4", 0.01).join(5)
+	finally:
+		_SITE.reset(token)
+
+	assert cap.budget_was_hit("r4") is True
+	assert cache.expires_in_sec == cap.DATA_TTL_SECONDS  # the flag outlives the run's other data
+
+
+class DownCache(FakeCache):
+	def set(self, k, v, ex=None):
+		raise ConnectionError("redis is down")
+
+
+def test_a_budget_flag_that_cannot_be_written_is_logged_once(env):
+	lines = []
+	env.monkeypatch.setattr(safe_call, "_RECENT_LINES", {})
+	env.monkeypatch.setattr(frappe, "logger", lambda name=None: types.SimpleNamespace(error=lines.append), raising=False)
+	env.monkeypatch.setattr(frappe, "cache", DownCache(), raising=False)
+
+	cap.mark_budget_hit("r5")
+	cap.mark_budget_hit("r6")
+
+	assert lines == [
+		"optimus: line profiling run r5 stopped tracing at its time budget, but that could not be recorded "
+		"(ConnectionError); its report will not say the line data is partial"
+	]
+
+
+_REAL_WRAPPER_SCRIPT = r"""
+import json, threading
+import frappe
+from frappe.utils.redis_wrapper import RedisWrapper
+from optimus.line_profile import capture
+
+writes = []
+
+class Recorder(RedisWrapper):
+	def set(self, name, value, ex=None, **kw):
+		writes.append([name.decode(), ex])
+		return True
+
+frappe.local.conf = frappe._dict(db_name="watchdog_db")
+frappe.local.cache = {}
+frappe.cache = Recorder.from_url("redis://127.0.0.1:1")  # never connected: set() is overridden
+
+capture.disengage_monitoring = lambda: True  # no profiler is tracing in this script
+capture.mark_budget_hit("main-run")  # control: the request thread can write
+capture.start_overhead_watchdog("timer-run", 0.01).join(5)
+print(json.dumps({"writes": writes, "available": capture._FRAPPE_AVAILABLE, "file": capture.__file__}))
+"""
+
+
+def test_the_watchdog_thread_writes_through_the_real_redis_wrapper():
+	probe = subprocess.run([sys.executable, "-c", "import frappe.utils.redis_wrapper"], capture_output=True)
+	if probe.returncode:
+		pytest.skip("real frappe is not importable")
+	root = Path(__file__).resolve().parents[2]
+	proc = subprocess.run(
+		[sys.executable, "-c", _REAL_WRAPPER_SCRIPT], capture_output=True, text=True, timeout=60, cwd=root,
+	)
+	assert proc.returncode == 0, proc.stderr[-2000:]
+	out = json.loads(proc.stdout.strip().splitlines()[-1])
+	assert out["available"] and Path(out["file"]).is_relative_to(root), out
+	keys = [key for key, _ex in out["writes"]]
+	assert any("budget_hit:main-run" in key for key in keys), out
+	assert any("budget_hit:timer-run" in key for key in keys), out
 
 
 # --------------------------------------------------------------------------

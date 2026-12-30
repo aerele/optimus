@@ -12,7 +12,9 @@ dependencies = [
 	# sys.settrace mechanism that the leak fix in 6f66a43 does NOT
 	# protect (a botched 4.x teardown leaks a different tracing hook).
 	# Pin >=5.0 so Phase 2's leak-resistant release_monitoring_tool() +
-	# the 10s overhead-budget watchdog (4357c8f) actually apply.
+	# the 10s overhead-budget watchdog (4357c8f) actually apply. Both need
+	# Python 3.12+: below it 5.x also traces with sys.settrace, which the
+	# watchdog's thread cannot stop.
 	"line_profiler>=5.0,<6",
 	# Already a transitive Frappe dependency; declared explicitly because
 	# ai_fix.py imports it directly to call the configured LLM endpoint.

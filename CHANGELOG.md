@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.213] - 2026-12-30
+
+### Fixed
+
+- The report now says when a line profiling run has partial data because it reached its time limit. If the partial mark cannot be saved, this is written to the log. The time limit can stop line tracing only on Python 3.12 or newer. On Python 3.10 and 3.11 tracing runs to the end of the request, so the run is not marked as partial.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

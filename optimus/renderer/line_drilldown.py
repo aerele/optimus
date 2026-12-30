@@ -285,6 +285,7 @@ def _render_line_drilldown_panel(session_doc: Any, threshold_ms: float = DEFAULT
 	no line profiling runs (the template's ``{% if line_drilldown_html %}`` guard then
 	skips the section)."""
 	from optimus.line_profile import diff as _lp_diff
+	from optimus.line_profile.persist import BUDGET_WARNING_PREFIX
 
 	runs = list(getattr(session_doc, "phase_2_runs", None) or [])
 	if not runs:
@@ -325,6 +326,7 @@ def _render_line_drilldown_panel(session_doc: Any, threshold_ms: float = DEFAULT
 				"started_at": child.started_at,
 				"ended_at": child.ended_at,
 				"total_ms": child.total_ms or 0,
+				"partial": BUDGET_WARNING_PREFIX in (getattr(child, "warnings_json", None) or ""),
 				"picks": picks,
 				"functions": annotated_results,
 			}
@@ -384,6 +386,11 @@ def _render_line_drilldown_panel(session_doc: Any, threshold_ms: float = DEFAULT
 			"</span>"
 			"</div>"
 		)
+		if run["partial"]:
+			from frappe import _
+
+			note = _("Partial data: line tracing reached its time budget.")
+			html.append(f'<div class="picks">{_e(note)}</div>')
 		# Render only functions that actually ran; collapse the rest into one
 		# concise note so the drilldown isn't padded with empty zero-hit tables.
 		not_exercised = []

@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 import tokenize
+from contextvars import copy_context
 from dataclasses import dataclass
 from functools import wraps
 
@@ -928,7 +929,7 @@ def release_monitoring_tool() -> None:
 
 
 @_interrupt_boundary
-def disengage_monitoring() -> None:
+def disengage_monitoring() -> bool:
 	"""Zero tool 2's line events but leave the tool registered: stop line-trace
 	overhead without unseating line_profiler.
 
@@ -939,19 +940,23 @@ def disengage_monitoring() -> None:
 	raises ``ValueError: tool 2 is not in use`` and orphans a ``LineProfiler``
 	whose finalizer later crashes at teardown. Zeroing events keeps the manager
 	consistent so the request thread's own ``disable_by_count`` does the real
-	teardown. Idempotent and version-safe: no-op on Python < 3.12 and when tool
-	2 isn't ours."""
+	teardown.
+
+	True when tracing was cut. False on Python < 3.12 and when tool 2 isn't
+	ours: line_profiler then traces with ``sys.settrace``, which belongs to the
+	request's own thread, so it runs to the end."""
 	mon = getattr(sys, "monitoring", None)
 	if mon is None:
-		return
+		return False
 	try:
 		pid = mon.PROFILER_ID
 		if mon.get_tool(pid) != "line_profiler":
-			return
+			return False
 		mon.set_events(pid, 0)
 	except Exception as exc:
 		_raise_if_interrupt(exc)
-		pass
+		return False
+	return True
 
 
 # ---------------------------------------------------------------------------
@@ -965,20 +970,32 @@ def disengage_monitoring() -> None:
 
 def mark_budget_hit(run_uuid: str) -> None:
 	"""Record that this run's profiling was cut short by the overhead budget,
-	so analyze can flag the line data as partial. Best-effort."""
+	so analyze can flag the line data as partial. Best-effort; a failed write is logged."""
 	if not _FRAPPE_AVAILABLE or not run_uuid:
 		return
+	from optimus import safe_call
 	from optimus.ai_fix import _InterruptGuard
 
 	guard = _InterruptGuard(base=True)
+	failure = None
 	try:
 		with guard:
-			frappe.cache.set_value(_redis_keys.lp_budget_hit(run_uuid), "1", expires_in_sec=3600)
-	except Exception:
-		pass
+			# set_value hides a lost connection, so the key is written directly.
+			key = frappe.cache.make_key(_redis_keys.lp_budget_hit(run_uuid))
+			frappe.cache.set(  # nosemgrep: frappe-cache-breaks-multitenancy
+				key, pickle.dumps("1"), ex=DATA_TTL_SECONDS
+			)
+	except Exception as exc:
+		failure = type(exc).__name__
 
 	if guard.pending():
 		raise guard.interrupt()
+	if failure:
+		safe_call.log_error_line(
+			f"optimus: line profiling run {run_uuid} stopped tracing at its time budget, but that could not "
+			f"be recorded ({failure}); its report will not say the line data is partial",
+			dedupe_key=f"optimus budget flag ({failure})",
+		)
 
 
 def budget_was_hit(run_uuid: str) -> bool:
@@ -1015,13 +1032,13 @@ def clear_budget_hit(run_uuid: str) -> None:
 
 def _disengage_run(run_uuid: str) -> None:
 	"""Watchdog callback: stop line tracing (so the request finishes at natural
-	speed) and flag the run as budget-truncated. Runs on a timer thread, so it
-	uses ``disengage_monitoring`` (zero events) NOT ``release_monitoring_tool``:
-	freeing the tool from under the request thread's active profiler would
-	desync line_profiler's manager. The request thread's own ``disable_by_count``
-	does the real teardown."""
-	disengage_monitoring()
-	mark_budget_hit(run_uuid)
+	speed) and flag the run as budget-truncated, if it could be stopped. Runs on
+	a timer thread, so it uses ``disengage_monitoring`` (zero events) NOT
+	``release_monitoring_tool``: freeing the tool from under the request thread's
+	active profiler would desync line_profiler's manager. The request thread's
+	own ``disable_by_count`` does the real teardown."""
+	if disengage_monitoring():
+		mark_budget_hit(run_uuid)
 
 
 def start_overhead_watchdog(run_uuid: str, budget_seconds):
@@ -1035,7 +1052,8 @@ def start_overhead_watchdog(run_uuid: str, budget_seconds):
 		budget = 0.0
 	if budget <= 0:
 		return None
-	timer = threading.Timer(budget, _disengage_run, args=(run_uuid,))
+	# A thread starts with an empty context, where frappe.cache cannot find the site.
+	timer = threading.Timer(budget, copy_context().run, args=(_disengage_run, run_uuid))
 	timer.daemon = True
 	timer.start()
 	return timer
