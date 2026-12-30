@@ -19,9 +19,10 @@ Pure: no Frappe DB / Redis access.
 import importlib
 import inspect
 import os
+from collections.abc import Collection
 
 from optimus.analyzers.base import FRAMEWORK_APPS
-from optimus.analyzers.call_tree import _is_pure_helper_frame, _top_level_app
+from optimus.analyzers.call_tree import _is_pure_helper_frame, _same_file, _top_level_app
 
 CANDIDATE_CAP = 30
 # v0.7.x (P2): non-framework frames at/above this cumulative-ms are "recommended"
@@ -480,7 +481,8 @@ def expand_hot_chain(
 def deepest_instrumented_descendant(
 	tree: dict,
 	ancestor_qualname: str,
-	instrumented_qualnames: set,
+	instrumented_qualnames: Collection[str],
+	files: dict[str, str | None] | None = None,
 ) -> str | None:
 	"""Find ``ancestor_qualname``'s frame in a phase-1 tree, then return the
 	deepest descendant qualname that is in ``instrumented_qualnames`` (other
@@ -490,14 +492,20 @@ def deepest_instrumented_descendant(
 	instrumented A and C but not intermediate B, A's hot line shows ``B(...)``
 	(not in the instrumented set) yet the tree records A → B → C, so this
 	reports C.
+
+	``files`` maps a name to its function's file: a frame of that name in another
+	file is another function and does not match.
 	"""
 	if not isinstance(tree, dict) or not ancestor_qualname:
 		return None
 
+	def in_its_file(node: dict) -> bool:
+		return files is None or _same_file(node, {"filename": files.get(node.get("function") or "")})
+
 	def find_frame(node: dict) -> dict | None:
 		if not isinstance(node, dict):
 			return None
-		if (node.get("function") or "") == ancestor_qualname:
+		if (node.get("function") or "") == ancestor_qualname and in_its_file(node):
 			return node
 		for child in node.get("children") or []:
 			hit = find_frame(child)
@@ -521,6 +529,7 @@ def deepest_instrumented_descendant(
 			and fn_name
 			and fn_name != ancestor_qualname
 			and fn_name in instrumented_qualnames
+			and in_its_file(node)
 			and (best is None or depth > best[0])
 		):
 			best = (depth, fn_name)
