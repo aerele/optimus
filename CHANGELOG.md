@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.240] - 2026-12-31
+
+### Fixed
+
+- The comparison of two line profiling runs no longer shows a function as faster when the newer run did not call it. The line profiling hint and the severity recheck keep the last measured times.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

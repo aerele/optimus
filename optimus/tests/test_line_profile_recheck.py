@@ -360,6 +360,16 @@ class TestPersist:
 		persist.merge_phase2_findings(parent, _result([], []))
 		assert parent.findings[0]["severity"] == "Medium"
 
+	def test_newer_run_that_did_not_call_the_function_keeps_the_measured_time(self):
+		runs = [
+			_run_row([_fn("app.mod.work", 900.0)], run_uuid="old", ended_at=1),
+			_run_row([_fn("app.mod.work", 0.0, hits=0)], run_uuid="new", ended_at=2),
+		]
+		parent = _Parent([_finding(impact=1000.0)], runs)
+		persist.merge_phase2_findings(parent, _result([], []))
+		rc = _rc(parent.findings[0])
+		assert rc["status"] == "confirmed" and rc["function_total_ms"] == 900.0
+
 	def test_analyzing_run_without_results_is_not_used(self):
 		row = _run_row([_fn("app.mod.work", 20.0)], status="Analyzing", started_at=2)
 		row.results_json = None

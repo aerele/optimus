@@ -13,7 +13,7 @@ import json
 from types import SimpleNamespace
 
 from optimus import renderer
-from optimus.renderer.line_drilldown import _render_phase2_diff_table
+from optimus.renderer.line_drilldown import _render_line_drilldown_panel, _render_phase2_diff_table
 
 
 def _doc(qualname, file_path="/abs/apps/ugly_code/ugly_code/python/common.py", total_ms=300.0):
@@ -91,8 +91,6 @@ class TestDiffDeltaCellStyling:
 
 class TestPanelStatusForRunsStillAnalyzing:
 	def _panel(self, results_json):
-		from optimus.renderer.line_drilldown import _render_line_drilldown_panel
-
 		run = SimpleNamespace(run_uuid="r1", status="Analyzing", started_at="2026-10-28 10:00:00",
 			ended_at=None, total_ms=5.0, picks_json="[]", results_json=results_json)
 		return _render_line_drilldown_panel(SimpleNamespace(phase_2_runs=[run]))
@@ -103,3 +101,27 @@ class TestPanelStatusForRunsStillAnalyzing:
 
 	def test_unsaved_run_keeps_its_stored_status(self):
 		assert "status-Analyzing" in self._panel(None)
+
+
+class TestPassThatDidNotRunTheFunction:
+	"""A pass that never called a picked function measured nothing, so it is not a speedup."""
+
+	def _doc(self, *times):
+		# One run per time, oldest first; 0 means that pass did not call the function.
+		return SimpleNamespace(phase_2_runs=[SimpleNamespace(
+			run_uuid=f"r{number}", status="Ready", started_at=None, ended_at=None, total_ms=total_ms, picks_json="[]",
+			results_json=json.dumps([{"dotted_path": "app.mod.work", "qualname": "work", "file": "/x/app/mod.py",
+				"lines": [{"lineno": 11, "content": "h()", "hits": int(bool(total_ms)), "total_ms": total_ms}]}]),
+		) for number, total_ms in enumerate(times, start=1)])
+
+	def test_it_is_not_compared_with_the_pass_that_ran_it(self):
+		html = _render_line_drilldown_panel(self._doc(900.0, 0.0))
+		assert "Cross-Run Comparison" not in html
+		assert "Not exercised in this pass:</em> app.mod.work" in html
+
+	def test_the_two_passes_that_ran_it_are_compared_around_it(self):
+		html = _render_line_drilldown_panel(self._doc(900.0, 0.0, 100.0))
+		assert "app.mod.work Run 1 → Run 3" in html
+
+	def test_the_line_hint_keeps_the_last_measured_time(self):
+		assert _lookup(self._doc(900.0, 0.0), "app/mod.py", "work")["total_ms"] == 900.0
