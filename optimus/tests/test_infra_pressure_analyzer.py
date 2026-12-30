@@ -5,6 +5,7 @@
 
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -357,3 +358,52 @@ def test_infra_timeline_synthetic_only_as_last_resort():
     result = infra_pressure.analyze([rec], ctx)
     timeline = result.aggregate["infra_timeline"]
     assert timeline[0]["action_label"] == "action_0"
+
+
+# ---------------------------------------------------------------------------
+# Thresholds from site_config: ``bench set-config`` without ``-p`` stores strings
+# ---------------------------------------------------------------------------
+
+
+# Each value is below the default, and the metric lies between the two: only the setting gives the finding.
+@pytest.mark.parametrize(
+    "key, value, infra, finding_type",
+    [
+        ("optimus_infra_cpu_high_pct", "50", {"sys_cpu_percent": 70}, "Resource Contention"),
+        ("optimus_infra_swap_warn_mb", "50", {"sys_swap_used_bytes": 70_000_000}, "Memory Pressure"),
+        ("optimus_infra_rq_backlog_warn", "20", {"rq_queue_default": 30}, "Background Queue Backlog"),
+        ("optimus_infra_db_pool_high_ratio", "0.5", {"db_threads_connected": 60, "db_max_connections": 100},
+         "DB Pool Saturation"),
+    ],
+)
+def test_a_threshold_set_as_a_string_is_read_as_a_number(monkeypatch, key, value, infra, finding_type):
+    import frappe
+
+    from optimus.analyzers import infra_pressure
+
+    monkeypatch.setattr(frappe, "conf", {key: value}, raising=False)
+    recordings = [{"infra": _synth_infra(**infra)} for _ in range(3)]
+    result = infra_pressure.analyze(recordings, _empty_context())
+    assert finding_type in [f["finding_type"] for f in result.findings]
+
+
+@pytest.mark.parametrize("value", ["high", "inf", "nan", [], 10**400], ids=["word", "inf", "nan", "list", "huge"])
+def test_a_threshold_that_is_not_a_number_gives_the_default_and_one_log_line(monkeypatch, value):
+    import frappe
+
+    from optimus.analyzers import infra_pressure
+
+    lines = []
+    logger = SimpleNamespace(error=lines.append)
+    monkeypatch.setattr(frappe, "logger", lambda name=None: logger, raising=False)
+    monkeypatch.setattr(frappe, "conf", {"optimus_infra_cpu_high_pct": value}, raising=False)
+    recordings = [{"infra": _synth_infra(sys_cpu_percent=90)} for _ in range(3)]
+
+    for _ in range(2):
+        result = infra_pressure.analyze(recordings, _empty_context())
+        (finding,) = result.findings
+        assert finding["title"] == "System CPU > 85% on 3 of 3 actions"
+
+    assert lines == [
+        "optimus: the site config value of optimus_infra_cpu_high_pct is not a number; the default is used"
+    ]

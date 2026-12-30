@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.211] - 2026-12-30
+
+### Fixed
+
+- Infrastructure limits set with `bench set-config` without `-p` now work. A value that is not a number is ignored and written to the log.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
