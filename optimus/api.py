@@ -163,6 +163,18 @@ def can_act_on_session(doc) -> bool:
 	return bool(allowed)
 
 
+def _require_enabled() -> None:
+	"""Refuse to begin profiling while Profiler Enabled is off: nothing would be recorded."""
+	from optimus.settings import is_enabled
+
+	if not is_enabled():
+		frappe.throw(
+			_("Optimus is turned off. Ask a System Manager to turn on Profiler Enabled in Optimus Settings."),
+			frappe.ValidationError,
+			title=_("Optimus"),
+		)
+
+
 def _session_action_gate(
 	session_uuid: str,
 	*,
@@ -374,6 +386,7 @@ def start(
 	        top of the report; also editable on the Optimus Session form.
 	"""
 	user = _require_profiler_user()
+	_require_enabled()
 	ratelimit.enforce_user_rate_limit("start", **_ACTION_LIMITS["start"])
 
 	# v0.3.0: clear any in-flight capture state from a previous request
@@ -2018,6 +2031,7 @@ def start_line_profile_pass(session_uuid: str, picks: str | list, auto_expand: b
 	from optimus.line_profile import picker as _lp_picker
 
 	ref = _session_action_gate(session_uuid, action="start_line_profile_pass")
+	_require_enabled()
 	ratelimit.enforce_user_rate_limit("start_line_profile_pass", **_ACTION_LIMITS["start_line_profile_pass"])
 	user = frappe.session.user
 	parent_docname = ref.docname

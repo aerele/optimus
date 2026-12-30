@@ -65,7 +65,7 @@ def before_request_line_profile(*args, **kwargs) -> None:
 	try:
 		user = frappe.session.user
 		run_uuid = capture.is_active(user)
-		if not run_uuid:
+		if not run_uuid or not _optimus_enabled():
 			return
 
 		# Skip the profiler's own endpoints same logic phase-1 uses to
@@ -176,7 +176,7 @@ def before_job_line_profile(method=None, kwargs=None, **rest) -> None:
 
 		# Confirm the run is still active (user may have stopped it
 		# between enqueue and the worker picking up the job).
-		if capture.is_active(user) != run_uuid:
+		if capture.is_active(user) != run_uuid or not _optimus_enabled():
 			return
 
 		profiler = capture.make_profiler(run_uuid)
@@ -236,6 +236,13 @@ def after_job_line_profile(method=None, kwargs=None, result=None, **rest) -> Non
 	failure = _finish_capture(profiler, run_uuid)
 	if failure is not None:
 		_log_capture_failure("line profiling after_job failed", failure)
+
+
+def _optimus_enabled():
+	"""Profiler Enabled. Read only once a run is found, so other requests read no settings."""
+	from optimus.settings import is_enabled
+
+	return is_enabled()
 
 
 def _renew_active(user):

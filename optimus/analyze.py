@@ -783,6 +783,10 @@ def _report_nothing_armed(docname: str, context, picked: int, skipped: list[dict
 def _arm_phase2(docname: str, context) -> None:
 	if not frappe.conf.get("optimus_phase2_auto_arm"):
 		return
+	from optimus.settings import is_enabled
+
+	if not is_enabled():
+		return
 
 	import uuid as _uuid
 

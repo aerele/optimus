@@ -487,7 +487,7 @@ populated.
 
 | Field | Default | Purpose |
 |---|---|---|
-| **Profiler Enabled** | ✓ on | Master kill-switch. When off, no requests or background jobs are profiled even when users have active sessions. Use it to pause site-wide instrumentation without touching individual widgets. |
+| **Profiler Enabled** | ✓ on | Master kill-switch. When off, no requests or background jobs are profiled or line profiled even when users have active sessions or runs, and new sessions and line profiling runs are refused. You can stop a line profiling run on the session form, and a session from a Desk tab that was already open. Otherwise a session ends by itself after 10 minutes without recorded requests, when the scheduler is enabled. Use it to pause site-wide instrumentation without touching individual widgets. |
 | **Session Retention (days)** | `30` | Optimus Session rows older than this only in `Ready` or `Failed` state are deleted by the daily housekeeping job, along with their attached HTML reports and `File` rows. `0` = keep forever. **Strict keeps sessions for only 1 day.** _Reference: Strict 1 · Recommended 30 · Relaxed 7._ |
 
 #### Apps section
