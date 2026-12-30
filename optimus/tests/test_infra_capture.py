@@ -3,8 +3,13 @@
 
 """Tests for server infra capture primitives."""
 
+import socket
 import sys
+import threading
+import time
 import types
+
+import pytest
 
 
 def test_redis_source_uses_frappe_cache_directly(monkeypatch):
@@ -54,15 +59,12 @@ def test_redis_source_uses_frappe_cache_directly(monkeypatch):
 	assert out["redis_instantaneous_ops_per_sec"] == 99
 
 
-def test_rq_queues_use_frappe_cache_as_their_connection(monkeypatch):
-	"""Companion guard for _read_rq: it must pass frappe.cache as the rq.Queue
-	connection, not getattr(frappe.cache, 'redis', None), which would pass None and
-	fall through to rq's default connection logic."""
+def test_rq_queues_read_the_bench_queues_over_one_queue_client(monkeypatch):
+	"""The job queues live on redis_queue under bench-prefixed names, not on frappe.cache."""
 	import frappe
 
 	from optimus import infra_capture
 
-	cache = object()
 	seen = []
 
 	class FakeQueue:
@@ -70,16 +72,163 @@ def test_rq_queues_use_frappe_cache_as_their_connection(monkeypatch):
 			seen.append((name, connection))
 			self.count = 3
 
-	rq = types.ModuleType("rq")
-	rq.Queue = FakeQueue
-	monkeypatch.setitem(sys.modules, "rq", rq)
-	monkeypatch.setattr(frappe, "cache", cache, raising=False)
+	_install_queue_stubs(monkeypatch, FakeQueue)
+	monkeypatch.setattr(frappe, "cache", object(), raising=False)
+
+	out = {}
+	infra_capture._read_rq(out)
+	infra_capture._read_rq(out)
+
+	client = seen[0][1]
+	assert seen == [(f"acme-bench:{name}", client) for name in ("default", "short", "long")] * 2
+	assert out == {"rq_queue_default": 3, "rq_queue_short": 3, "rq_queue_long": 3}
+	kwargs = client.connection_pool.connection_kwargs
+	assert (kwargs["host"], kwargs["port"], kwargs["db"]) == ("127.0.0.1", 11000, 2)
+	assert (kwargs["socket_timeout"], kwargs["socket_connect_timeout"]) == (0.5, 0.5)
+	assert (kwargs.get("username"), kwargs.get("password")) == (None, None)
+
+
+class _CountingQueue:
+	"""``rq.Queue.count`` as far as the client goes: one LLEN."""
+
+	def __init__(self, name, connection=None):
+		self.name, self.connection = name, connection
+
+	@property
+	def count(self):
+		return self.connection.llen(f"rq:queue:{self.name}")
+
+
+def test_a_hung_queue_redis_does_not_hold_the_request(monkeypatch):
+	"""The port accepts the connection and never answers, like a stalled Redis."""
+	from optimus import infra_capture
+
+	with socket.socket() as server:
+		server.bind(("127.0.0.1", 0))
+		server.listen()
+		_install_queue_stubs(monkeypatch, _CountingQueue, f"redis://127.0.0.1:{server.getsockname()[1]}")
+		lines = _capture_error_lines(monkeypatch)
+		out = {}
+		reader = threading.Thread(target=infra_capture._read_rq, args=(out,), daemon=True)
+		started = time.monotonic()
+		reader.start()
+		reader.join(10)
+
+		assert not reader.is_alive(), "the read is still waiting for the queue Redis"
+		assert time.monotonic() - started < 2  # one timeout, not one per queue or per retry
+	assert out == {}
+	assert lines == ["optimus: could not read the background queue depth (TimeoutError)"]
+
+
+@pytest.mark.parametrize("conf, env, expected", [
+	({"use_rq_auth": 1, "rq_username": "bench-user", "rq_password": "pw"}, None, ("bench-user", "pw")),
+	({"use_rq_auth": 1, "rq_password": "pw"}, "admin-pw", ("acme-bench", "pw")),
+	({}, "admin-pw", ("default", "admin-pw")),
+], ids=["rq auth", "rq auth, bench id", "admin password"])
+def test_the_queue_client_logs_in_as_frappe_does(monkeypatch, conf, env, expected):
+	import frappe.utils
+
+	from optimus import infra_capture
+
+	_install_queue_stubs(monkeypatch, None)
+	frappe.conf.update(conf)
+	monkeypatch.setattr(frappe.utils, "get_bench_id", lambda: "acme-bench", raising=False)
+	if env:
+		monkeypatch.setenv("RQ_ADMIN_PASWORD", env)
+
+	kwargs = infra_capture._queue_client().connection_pool.connection_kwargs
+
+	assert (kwargs["username"], kwargs["password"]) == expected
+
+
+def test_the_queue_client_behind_sentinels_has_the_same_limits(monkeypatch):
+	import frappe
+
+	from optimus import infra_capture
+
+	_install_queue_stubs(monkeypatch, None)
+	frappe.conf.update({
+		"redis_queue_sentinel_enabled": 1,
+		"redis_queue_sentinels": ["10.0.0.1:26379", "10.0.0.2:26379"],
+		"redis_queue_master_service": "queue-master",
+		"redis_queue_sentinel_password": "sentinel-pw",
+		"redis_queue_master_password": "master-pw",
+	})
+
+	pool = infra_capture._queue_client().connection_pool
+
+	assert pool.service_name == "queue-master"
+	assert (pool.connection_kwargs["socket_timeout"], pool.connection_kwargs["password"]) == (0.5, "master-pw")
+	nodes = [node.connection_pool.connection_kwargs for node in pool.sentinel_manager.sentinels]
+	assert [(n["host"], n["port"], n["password"]) for n in nodes] == [
+		("10.0.0.1", "26379", "sentinel-pw"), ("10.0.0.2", "26379", "sentinel-pw"),
+	]
+	assert all(n["socket_timeout"] == n["socket_connect_timeout"] == 0.5 for n in nodes)
+	assert all(n["retry"]._retries == 0 for n in nodes)
+
+
+def test_a_unix_socket_queue_is_read_without_a_connect_timeout(monkeypatch):
+	"""redis-py 4.5.5, which Frappe 15 pins, refuses ``socket_connect_timeout`` for a unix socket."""
+	from optimus import infra_capture
+
+	_install_queue_stubs(monkeypatch, None, "unix:///var/run/redis/queue.sock?db=2")
+
+	kwargs = infra_capture._queue_client().connection_pool.connection_kwargs
+
+	assert kwargs["path"] == "/var/run/redis/queue.sock"
+	assert kwargs["socket_timeout"] == 0.5 and "socket_connect_timeout" not in kwargs
+
+
+@pytest.mark.parametrize("setting", [
+	"redis_queue_master_service",
+	"redis_queue_sentinel_username",
+	"redis_queue_sentinel_password",
+	"redis_queue_master_username",
+	"redis_queue_master_password",
+])
+def test_another_queue_behind_the_same_sentinels_gets_its_own_client(monkeypatch, setting):
+	"""Two sites of one worker can name other services or logins on the same nodes."""
+	import frappe
+
+	from optimus import infra_capture
+
+	_install_queue_stubs(monkeypatch, None)
+	frappe.conf.update({
+		"redis_queue_sentinel_enabled": 1,
+		"redis_queue_sentinels": ["10.0.0.1:26379"],
+		"redis_queue_master_service": "queue-master",
+	})
+	first = infra_capture._queue_client()
+	assert infra_capture._queue_client() is first
+
+	frappe.conf[setting] = "other"
+
+	assert infra_capture._queue_client() is not first
+
+
+def test_rq_depth_gives_up_at_the_first_queue_that_fails(monkeypatch):
+	"""The client connects lazily, so a down server is first seen by the count."""
+	from optimus import infra_capture
+
+	asked = []
+
+	class DownQueue:
+		def __init__(self, name, connection=None):
+			asked.append(name)
+
+		@property
+		def count(self):
+			raise ConnectionError("queue redis is down")
+
+	_install_queue_stubs(monkeypatch, DownQueue)
+	lines = _capture_error_lines(monkeypatch)
 
 	out = {}
 	infra_capture._read_rq(out)
 
-	assert seen == [("default", cache), ("short", cache), ("long", cache)]
-	assert out == {"rq_queue_default": 3, "rq_queue_short": 3, "rq_queue_long": 3}
+	assert asked == ["acme-bench:default"]
+	assert out == {}
+	assert len(lines) == 1
 
 
 def test_snapshot_returns_expected_keys(monkeypatch):
@@ -288,12 +437,40 @@ def _install_infra_stubs(monkeypatch, break_psutil=False):
     )
 
     # ---- rq stub ----------------------------------------------------------
-    fake_rq = types.ModuleType("rq")
-
     class FakeQueue:
         def __init__(self, name, connection=None):
             self.name = name
-            self.count = {"default": 2, "short": 0, "long": 1}.get(name, 0)
+            self.count = {"default": 2, "short": 0, "long": 1}.get(name.split(":")[-1], 0)
 
-    fake_rq.Queue = FakeQueue
-    monkeypatch.setitem(sys.modules, "rq", fake_rq)
+    _install_queue_stubs(monkeypatch, FakeQueue)
+
+
+def _install_queue_stubs(monkeypatch, queue_class, url="redis://127.0.0.1:11000/2"):
+	"""Stand-ins for ``rq.Queue``, the site config and ``background_jobs``: the queue names, and a
+	``get_redis_conn`` that fails the test, as Frappe's client has no timeout."""
+	import frappe.utils
+
+	from optimus import infra_capture
+
+	rq = types.ModuleType("rq")
+	rq.Queue = queue_class
+	monkeypatch.setitem(sys.modules, "rq", rq)
+
+	background_jobs = types.ModuleType("frappe.utils.background_jobs")
+	background_jobs.get_redis_conn = lambda: pytest.fail("Frappe's queue client was used")
+	background_jobs.generate_qname = lambda name: f"acme-bench:{name}"
+	monkeypatch.setitem(sys.modules, "frappe.utils.background_jobs", background_jobs)
+	monkeypatch.setattr(frappe.utils, "background_jobs", background_jobs, raising=False)
+	monkeypatch.setattr(frappe, "conf", {"redis_queue": url}, raising=False)
+	monkeypatch.setattr(infra_capture, "_queue_clients", {}, raising=False)
+	monkeypatch.delenv("RQ_ADMIN_PASWORD", raising=False)
+
+
+def _capture_error_lines(monkeypatch):
+	"""The lines written to the optimus log at ERROR, the level a production site keeps."""
+	import frappe
+
+	lines = []
+	logger = types.SimpleNamespace(error=lines.append)
+	monkeypatch.setattr(frappe, "logger", lambda name=None: logger, raising=False)
+	return lines
