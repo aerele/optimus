@@ -405,7 +405,7 @@ _MAX_QUERY_CHARS = 2400
 _MAX_USER_CONTENT_CHARS = 18000
 # Low temperature we want the model to stick to the code it was shown, not
 # get "creative". Sent on the OpenAI protocol only: o-series reasoning models
-# (see `_is_reasoning_model`) and current Claude models reject a non-default one.
+# (see `_is_reasoning_model`) and newer Claude models reject a non-default one.
 _TEMPERATURE = 0.1
 
 _ANTHROPIC_VERSION = "2023-06-01"
