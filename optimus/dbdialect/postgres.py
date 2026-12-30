@@ -10,16 +10,19 @@ execute the user's statement). Sort / temp-table flags are plan-only
 heuristics: a ``Sort`` node is the filesort analog, ``HashAggregate`` /
 ``Materialize`` the temporary-table analog. ``selectivity_pct`` has no
 plan-only equivalent (it needs ANALYZE row counts), so it's left None and the
-Low Filter Ratio finding simply doesn't fire.
+Low Filter Ratio finding simply doesn't fire. A plan gives the rows a node
+returns, so the rows a Seq Scan reads are the catalog's estimate of the table.
 """
 
 from __future__ import annotations
 
 import itertools
 import json
+from dataclasses import replace
 
 from optimus import safe_call
 from optimus.dbdialect.base import (
+	PG_TABLE_ROWS_KEY,
 	Dialect,
 	IndexInfo,
 	InfraSnapshot,
@@ -67,6 +70,14 @@ _PG_INDEX_SQL = """
 	ORDER BY i.relname, k.ord
 """
 
+# The planner's row estimate per table, as of the last ANALYZE (-1 or 0 when never analysed).
+_PG_TABLE_ROWS_SQL = """
+	SELECT c.relname, c.reltuples
+	FROM pg_class c
+	JOIN pg_namespace n ON n.oid = c.relnamespace
+	WHERE c.relname IN %s AND n.nspname = %s
+"""
+
 
 def _db_schema() -> str:
 	"""The schema Frappe pins on the Postgres connection (default 'public')."""
@@ -103,6 +114,7 @@ def _walk_plan(root: dict) -> list:
 				temp_used=temp_here,
 				used_index=node.get("Index Name"),
 				rows_examined=to_int(node.get("Plan Rows")),
+				rows_out=to_int(node.get("Plan Rows")),
 				selectivity_pct=None,
 				raw=raw,
 			))
@@ -180,7 +192,48 @@ class PostgresDialect(Dialect):
 			return NormalizedPlan(ok=False, tables=[], raw=rows)
 		if not isinstance(root, dict):
 			return NormalizedPlan(ok=False, tables=[], raw=plan_json)
-		return NormalizedPlan(ok=True, tables=_walk_plan(root), raw=plan_json)
+		return NormalizedPlan(ok=True, tables=self._with_table_rows(_walk_plan(root)), raw=plan_json)
+
+	def _with_table_rows(self, tables: list) -> list:
+		"""``tables`` with each Seq Scan reading at least its table's estimated size."""
+		sizes = self._table_rows({t.table for t in tables if t.full_scan})
+		out = []
+		for t in tables:
+			size = sizes.get(t.table, 0) if t.full_scan else 0
+			if size > t.rows_examined:
+				t = replace(t, rows_examined=size, raw={**t.raw, PG_TABLE_ROWS_KEY: size})
+			out.append(t)
+		return out
+
+	def _table_rows(self, names: set) -> dict:
+		"""``{table: estimated rows}`` from the catalog, asked once per table in one job
+		(``frappe.local`` is per site and ends with the job). A failed lookup counts as 0; an
+		RQ job timeout is raised again."""
+		import frappe
+
+		known = getattr(frappe.local, "optimus_pg_table_rows", None)
+		if known is None:
+			known = frappe.local.optimus_pg_table_rows = {}
+		missing = tuple(sorted(names - known.keys()))
+		if not missing:
+			return known
+		known.update(dict.fromkeys(missing, 0))
+		failure = None
+		try:
+			rows = self._safe_sql(_PG_TABLE_ROWS_SQL, (missing, _db_schema()), as_dict=True) or []
+			known.update((r["relname"], to_int(r["reltuples"])) for r in rows)
+		except Exception as exc:
+			if isinstance(exc, safe_call.job_timeout_types()):
+				raise
+			failure = type(exc).__name__
+		if failure:
+			safe_call.log_error_line(
+				f"optimus: could not read the size of {', '.join(missing)} ({failure}); "
+				"scans show the planner's row count",
+				dedupe_seconds=3600,
+				dedupe_key=f"optimus table sizes ({failure})",
+			)
+		return known
 
 	def existing_indexes(self, table: str) -> list:
 		"""``[IndexInfo(...)]`` from the catalog. Empty on an ordinary error; an RQ job timeout
