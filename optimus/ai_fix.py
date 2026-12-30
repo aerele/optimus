@@ -404,8 +404,8 @@ _MAX_SOURCE_WINDOW_LINES = 80
 _MAX_QUERY_CHARS = 2400
 _MAX_USER_CONTENT_CHARS = 18000
 # Low temperature we want the model to stick to the code it was shown, not
-# get "creative". OpenAI's o-series reasoning models reject a non-default
-# temperature, so it's omitted for those (see `_is_reasoning_model`).
+# get "creative". Sent on the OpenAI protocol only: o-series reasoning models
+# (see `_is_reasoning_model`) and current Claude models reject a non-default one.
 _TEMPERATURE = 0.1
 
 _ANTHROPIC_VERSION = "2023-06-01"
@@ -2544,7 +2544,6 @@ def _call_anthropic(
 	body = {
 		"model": model,
 		"max_tokens": max_tokens,
-		"temperature": _TEMPERATURE,
 		"system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
 		"messages": messages,
 	}
