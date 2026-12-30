@@ -214,8 +214,15 @@ def before_request(*args, **kwargs):
 	Runs on every HTTP request; the hot path (no active session) is a single
 	Redis GET (the active-session pointer) plus an early return, with no settings
 	read. Other hooks may still read their own keys.
+
+	Also an auth hook (``hooks.auth_hooks``): an API key, Basic or OAuth request
+	gets its user only after ``before_request``, so this runs again for it and
+	then starts line profiling, which is not an auth hook of its own.
 	"""
 	try:
+		user_changed = False
+		# A recording already on the request belongs to the earlier user.
+		recording = getattr(frappe.local, "optimus_session_id", None)
 		# v0.5.3: deferred sidecar-wrap install. The module-level
 		# install in optimus/__init__.py skips when frappe
 		# isn't fully initialized (to avoid breaking the bench test
@@ -235,6 +242,12 @@ def before_request(*args, **kwargs):
 			return
 
 		user = getattr(frappe.session, "user", None)
+		checked = getattr(frappe.local, "optimus_checked_user", None)
+		user_changed = checked is not None and checked != user
+		# Once per user, and never over a recording that has started.
+		if checked == user or getattr(frappe.local, "optimus_session_id", None):
+			return
+		frappe.local.optimus_checked_user = user
 		if not user or user == "Guest":
 			return
 
@@ -318,6 +331,20 @@ def before_request(*args, **kwargs):
 	except Exception:
 		# Never let a profiler bug break a customer request. Log and move on.
 		safe_call.log_hook_error("optimus before_request")
+	finally:
+		# Another user's line tracing would slow and skew that recording.
+		if user_changed and not recording:
+			_line_profile_new_user()
+
+
+def _line_profile_new_user():
+	"""Run the line profiling request hook again, for a user set after ``before_request``."""
+	try:
+		from optimus.line_profile.hooks import before_request_line_profile
+
+		before_request_line_profile()
+	except Exception:
+		safe_call.log_hook_error("optimus auth line profile")
 
 
 def after_request(*args, **kwargs):
@@ -888,7 +915,7 @@ def _discard_dropped_recording(recorder, purge_stored: bool) -> None:
 
 
 def _clear_drop_markers() -> None:
-	for attr in ("optimus_capture_dropped", "optimus_owns_recorder"):
+	for attr in ("optimus_capture_dropped", "optimus_owns_recorder", "optimus_checked_user"):
 		if hasattr(frappe.local, attr):
 			delattr(frappe.local, attr)
 

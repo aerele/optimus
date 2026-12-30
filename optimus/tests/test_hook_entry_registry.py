@@ -24,6 +24,7 @@ NON_USER_FLOW_HOOKS = frozenset({
 	"after_migrate",
 	"boot_session",
 	"before_request",
+	"auth_hooks",
 	"after_request",
 	"before_job",
 	"after_job",

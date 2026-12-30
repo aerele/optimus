@@ -8,6 +8,24 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.219] - 2026-12-30
+
+### Upgrade steps
+
+1. Update the app and run `bench --site <site> migrate`.
+2. Run `bench restart`.
+3. After the restart, run `bench --site <site> clear-cache`. If you skip this step, requests that use an API key may not be recorded.
+
+To go back to an earlier version, switch the code, run `bench restart`, and then run `bench --site <site> clear-cache`.
+
+### Changed
+
+- **Requests that use an API key, Basic authentication or an OAuth token are now recorded** while their user is recording, and line profiled during that user's line profiling run. Before, they were missed. Each recorded request also restarts the 10-minute idle timer and counts toward the recording limit (200 by default). If an integration calls the site with the recording user's key, a session you forget to stop stays open and can fill up to that limit. To leave such calls out, add their paths to Skip Request Paths in Optimus Settings, or give the integration its own user and API key.
+
+### Fixed
+
+- Privacy: OAuth access tokens and authorization codes are now masked in recorded SQL and in the recorded names of loaded documents, because Frappe names those rows by the secret itself. Sessions analyzed before this version can still hold these values: delete those sessions, or let Session Retention remove them.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
