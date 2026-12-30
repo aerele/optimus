@@ -154,6 +154,10 @@ CHANGED = {
 	"def_inside_docstring": 'def other():\n\t"""\n\tdef f(a):\n\t"""\n\ta = 1\n\tb = 2\n\treturn a\n',
 	"shortened_body": "def f(a):\n\tx = a + 1\nz = 3\n",
 	"another_function_at_that_line": "def other():\n\ta = 1\n\tb = 2\n\tc = 3\n\td = 4\n\te = 5\n\treturn a\n",
+	"one_comment_line_added_above": "# new\n" + BLANKS,
+	"comment_lines_added_above": "# new\n# lines\n" + BLANKS,
+	"blank_lines_added_above": "\n\n" + BLANKS,
+	"code_lines_added_above": "X = 1\nY = 2\n" + BLANKS,
 }
 
 
@@ -250,6 +254,50 @@ def test_class_body_code_is_not_a_def_statement():
 	with pytest.raises(capture.SourceUnavailable) as caught:
 		capture._function_block(text.split("\n")[:-1], code)
 	assert caught.value.reason == "it is not a def statement"
+
+
+ACCEPTED = """import functools
+
+
+def outer():
+	@functools.lru_cache
+	def nested():
+		return 1
+
+	# a comment above a nested function
+	async def waiter():
+		return 2
+
+	return nested, waiter, lambda: 3
+
+
+class C:
+	@staticmethod
+	async def method():
+		return 4
+
+	@property
+	@functools.lru_cache
+	def value(self):
+		return 5
+"""
+
+
+def test_every_kind_of_function_is_accepted_at_its_first_line():
+	def functions(code):
+		for const in code.co_consts:
+			if inspect.iscode(const):
+				if const.co_name != "C":
+					yield const
+				yield from functions(const)
+
+	accepted = {code.co_name: capture._function_block(ACCEPTED.split("\n"), code)[0]["content"].strip()
+		for code in functions(compile(ACCEPTED, "accepted.py", "exec"))}
+
+	assert accepted == {
+		"outer": "def outer():", "nested": "@functools.lru_cache", "waiter": "async def waiter():",
+		"<lambda>": "return nested, waiter, lambda: 3", "method": "@staticmethod", "value": "@property",
+	}
 
 
 def test_only_auto_expanded_unreadable_picks_leave_nothing_to_run(tmp_path, monkeypatch):

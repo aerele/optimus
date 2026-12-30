@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.228] - 2026-12-31
+
+### Fixed
+
+- When a picked function was edited while a server process still ran an older copy, its line times could be lost or shown on the wrong lines without a word. When Optimus sees that the function now starts on another line, it refuses to start the run on it, or leaves its line times out and names it in the report, and asks for a restart. An edit that does not move the first line of the function is not detected.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

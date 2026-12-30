@@ -351,6 +351,7 @@ def _attach_phase1_hint(finding: dict, hint: dict) -> None:
 def analyze(
 	results_json: list[dict],
 	call_trees: list[dict] | None = None,
+	explained: frozenset | set = frozenset(),
 ) -> AnalyzerResult:
 	"""Pure: turn the merged phase-2 ``results_json`` into an AnalyzerResult.
 
@@ -368,6 +369,9 @@ def analyze(
 	session. When given, a leaf whose hot line still looks like a call into
 	uninstrumented code gets a ``phase1_hint`` pointing at the hottest user-code
 	descendant, so the developer knows which function to re-pick.
+
+	``explained`` (optional): picks whose missing lines another warning of the run already
+	explains; they are left out of the "weren't exercised" warning.
 
 	Output:
 	  - findings: a ``Hot Line`` per leaf function whose hot line is the real
@@ -441,7 +445,9 @@ def analyze(
 	uninvoked_paths: list[str] = []
 	for qualname, c in classifications.items():
 		if not c["invoked"]:
-			uninvoked_paths.append(c["fn"].get("dotted_path") or qualname)
+			path = c["fn"].get("dotted_path") or qualname
+			if path not in explained:
+				uninvoked_paths.append(path)
 			continue
 		if c["passthrough_to"]:
 			# Suppress defer to the deeper leaf's finding. The chain is
@@ -548,7 +554,17 @@ def _compute_run(parent_docname: str, run_uuid: str):
 		call_trees = []
 	if guard.pending():
 		raise guard.interrupt()
-	result = analyze(results_json, call_trees=call_trees or None)
+	notes: list[str] = []  # why some line data of this run is missing
+	explained: set[str] = set()  # the picks these notes account for
+	changed = capture.changed_functions(samples, picks)
+	if changed:
+		explained.update(changed)
+		notes.append(
+			f"the source of {', '.join(changed)} was edited after some server processes loaded it, so line times "
+			"from the other version were left out. Restart the bench and run the flow again."
+		)
+	result = analyze(results_json, call_trees=call_trees or None, explained=explained)
+	result.warnings.extend(f"{persist.PARTIAL_WARNING_PREFIX} {note}" for note in notes)
 	if capture.budget_was_hit(run_uuid):
 		result.warnings.append(
 			persist.BUDGET_WARNING_PREFIX + " to avoid freezing the flow, so "

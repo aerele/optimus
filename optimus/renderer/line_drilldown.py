@@ -280,6 +280,19 @@ def _render_phase2_diff_table(diff_rows: list[dict], threshold_ms: float = DEFAU
 # ---------------------------------------------------------------------------
 
 
+def _partial_notes(child: Any) -> list[str]:
+	"""The run's stored warnings that say some of its line data is missing."""
+	from optimus.line_profile.persist import PARTIAL_WARNING_PREFIX
+
+	try:
+		warnings = json.loads(getattr(child, "warnings_json", None) or "[]")
+	except (TypeError, ValueError):
+		return []
+	if not isinstance(warnings, list):
+		return []
+	return [w for w in warnings if isinstance(w, str) and w.startswith(PARTIAL_WARNING_PREFIX)]
+
+
 def _render_line_drilldown_panel(session_doc: Any, threshold_ms: float = DEFAULT_DISPLAY_THRESHOLD_MS) -> str:
 	"""Build the Line-Level Drilldown section HTML, or "" when the session has
 	no line profiling runs (the template's ``{% if line_drilldown_html %}`` guard then
@@ -325,6 +338,7 @@ def _render_line_drilldown_panel(session_doc: Any, threshold_ms: float = DEFAULT
 				"started_at": child.started_at,
 				"ended_at": child.ended_at,
 				"total_ms": child.total_ms or 0,
+				"notes": _partial_notes(child),
 				"picks": picks,
 				"functions": annotated_results,
 			}
@@ -361,9 +375,9 @@ def _render_line_drilldown_panel(session_doc: Any, threshold_ms: float = DEFAULT
 		"</div>",
 		'<p class="section-intro">'
 		"Line-Level Drilldown captures only the code paths you actually ran "
-		"during the line-profile pass. Any picked function that was not "
-		'exercised is listed under "Not exercised in this pass" below - re-run '
-		"the flow that calls it to capture its lines."
+		"during the line-profile pass. Any picked function without line data "
+		"is listed at the end of its run - re-run the flow that calls it to "
+		"capture its lines."
 		"</p>",
 	]
 
@@ -384,6 +398,8 @@ def _render_line_drilldown_panel(session_doc: Any, threshold_ms: float = DEFAULT
 			"</span>"
 			"</div>"
 		)
+		for note in run["notes"]:
+			html.append(f'<div class="truncation-banner-body">{_e(note)}</div>')
 		# Render only functions that actually ran; collapse the rest into one
 		# concise note so the drilldown isn't padded with empty zero-hit tables.
 		not_exercised = []
@@ -393,8 +409,9 @@ def _render_line_drilldown_panel(session_doc: Any, threshold_ms: float = DEFAULT
 			else:
 				not_exercised.append(fn.get("dotted_path", "?"))
 		if not_exercised:
+			label = "No line data in this pass" if run["notes"] else "Not exercised in this pass"
 			html.append(
-				'<div class="picks"><em>Not exercised in this pass:</em> '
+				f'<div class="picks"><em>{label}:</em> '
 				+ ", ".join(_e(p) for p in not_exercised)
 				+ "</div>"
 			)
