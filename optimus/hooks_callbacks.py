@@ -243,6 +243,8 @@ def before_request(*args, **kwargs):
 	"""
 	_stop_leaked_profiler()
 	user_changed = False
+	# A recording already on the request belongs to the earlier user.
+	recording = getattr(frappe.local, "optimus_session_id", None)
 	try:
 		# v0.5.3: deferred sidecar-wrap install. The module-level
 		# install in optimus/__init__.py skips when frappe
@@ -353,7 +355,8 @@ def before_request(*args, **kwargs):
 		# Never let a profiler bug break a customer request. Log and move on.
 		safe_call.log_hook_error("optimus before_request")
 	finally:
-		if user_changed:
+		# Another user's line tracing would slow and skew that recording.
+		if user_changed and not recording:
 			_line_profile_new_user()
 
 

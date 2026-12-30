@@ -365,6 +365,24 @@ def test_a_user_change_during_a_recording_does_not_move_it(env):
 	assert frappe.local.optimus_session_id == "s1" and env.recorders == 1
 
 
+def test_a_token_user_is_not_line_traced_inside_another_users_recording(env):
+	"""A cookie of the recording user plus a token of a user with a line profiling run."""
+	_arm_line_run(env, BOB)
+
+	_request(ALICE, BOB)
+
+	assert frappe.local.optimus_session_id == "s1" and env.made == []
+
+
+def test_a_token_user_who_is_also_recording_is_still_line_traced(env):
+	env.store.active[BOB] = "s2"
+	_arm_line_run(env, BOB)
+
+	_request("Guest", BOB)
+
+	assert frappe.local.optimus_session_id == "s2" and env.made == ["run-1"]
+
+
 def test_the_user_markers_do_not_outlive_the_request(env):
 	_request(ALICE)
 
