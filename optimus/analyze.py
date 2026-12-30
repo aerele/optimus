@@ -11,6 +11,7 @@ exception). A successful run deletes the session's Redis state; a failed run
 leaves it so analyze can be retried.
 """
 
+import hashlib
 import html
 import json
 import math
@@ -1772,8 +1773,8 @@ def _enrich_recordings(recordings: list[dict]) -> list[str]:
 	except Exception:
 		throttle_sleep_s = 0.005
 	explains_issued = 0
-	# Cache EXPLAIN results by normalized query shape so we don't re-run
-	# EXPLAIN on the same query hundreds of times within a single session.
+	# Cache EXPLAIN results by query so we don't re-run EXPLAIN on the
+	# same query hundreds of times within a single session.
 	# This is the in-memory first tier; the second tier is the
 	# cross-session frappe.cache lookup below. Bounded with FIFO
 	# eviction at _EXPLAIN_CACHE_MAX_PER_ANALYZE to keep a 10K-unique-
@@ -1864,9 +1865,7 @@ def _enrich_recordings(recordings: list[dict]) -> list[str]:
 					warnings.append(str(exc))
 				continue
 
-			# Dedupe EXPLAIN by normalized query shape. The recorder
-			# hasn't computed normalized_query yet (mark_duplicates runs
-			# below), so compute a temporary shape key here.
+			# Dedupe EXPLAIN on the whole query text, apart from whitespace.
 			cache_key = _shape_key(call["query"])
 
 			# First tier: in-memory cache for this analyze run
@@ -2120,12 +2119,11 @@ def _mark_duplicates_past_cap(recording: dict, enriched: list, enriched_raw: lis
 
 
 def _shape_key(query: str) -> str:
-	"""Cheap query-shape key for EXPLAIN dedup: lower-case, collapse whitespace,
-	truncate. Not proper normalization (mark_duplicates does that later); just
-	enough to tell whether two queries are shaped the same for caching."""
-	import re
-
-	return re.sub(r"\s+", " ", query.lower().strip())[:500]
+	"""The EXPLAIN dedup and cache key: a hash of the query with its whitespace collapsed. The
+	text is not cut (long queries share their first 500 characters) or lower-cased (Postgres
+	quoted names are case-sensitive)."""
+	text = re.sub(r"\s+", " ", query.strip())
+	return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 # ---------------------------------------------------------------------------
