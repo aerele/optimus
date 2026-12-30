@@ -1,10 +1,23 @@
 """Run the Phase 1 orchestrator across duplicate, missing-input and commit failures."""
 from copy import deepcopy
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
-from optimus import analyze, recording_bundle
+from optimus import analyze, recording_bundle, renderer, session
+from optimus import hooks_callbacks as hc
+from optimus.tests.test_disclosures_present import _fake_doc
+from optimus.tests.test_hooks_request_job_flow import (  # noqa: F401  (env and live are fixtures)
+	ALICE,
+	env,
+	live,
+	send_response,
+)
+
+STOPPED_AT = datetime(2026, 1, 1, 12)
+MISSING_TITLE = "Some data is missing from this report"
+_FINALIZE_EMPTY = analyze._finalize_with_empty_session  # before the fixture replaces it
 
 
 @pytest.fixture
@@ -13,11 +26,12 @@ def delivery(monkeypatch):
 	state = SimpleNamespace(status="Stopping", total_queries=0, requested=["r"],
 		recordings=[{"uuid": "r", "calls": [{"query": "SELECT 1"}]}],
 		events=[], committed_status="Stopping", fail_ready_commit=False, cleanup_failure=False,
-		on_acquire=lambda: None, metadata={})
+		on_acquire=lambda: None, metadata={}, open=set(), stopped_at=STOPPED_AT)
 	def value(doctype, name, field=None, **kw):
 		if isinstance(name, dict):
 			return "doc"
-		return {"status": state.status, "total_queries": state.total_queries, "owner": "owner"}.get(field)
+		return {"status": state.status, "total_queries": state.total_queries, "owner": "owner",
+			"stopped_at": state.stopped_at}.get(field)
 	def write(doctype, name, field, value):
 		state.events.append(("write", field, value))
 		if field == "status":
@@ -45,7 +59,8 @@ def delivery(monkeypatch):
 	monkeypatch.setattr(frappe, "conf", {"optimus_analyze_gc_collect": False}, raising=False)
 	monkeypatch.setattr(frappe, "cache", SimpleNamespace(get_value=lambda *a: None), raising=False)
 	monkeypatch.setattr(analyze, "session", SimpleNamespace(get_recordings=lambda s: state.requested,
-		get_session_meta=lambda s: state.metadata, delete_session_state=record("delete_session_state")))
+		get_session_meta=lambda s: state.metadata, delete_session_state=record("delete_session_state"),
+		open_requests=lambda s: set(state.open)))
 	monkeypatch.setattr(analyze, "is_scheduler_disabled", lambda: True)
 	monkeypatch.setattr(analyze, "_acquire_singleflight", acquire)
 	monkeypatch.setattr(analyze, "_release_singleflight", record("release"))
@@ -315,3 +330,254 @@ def test_the_analyzers_get_the_overall_deadline_in_their_context(delivery, monke
 
 	assert len(seen) == 1
 	assert seen[0] - before == pytest.approx(analyze.ANALYZE_TOTAL_BUDGET_SECONDS, abs=30)
+
+
+@pytest.fixture
+def waiting(delivery, monkeypatch):
+	"""An analysis on a worker, one second after Stop, on a clock that moves only when it sleeps."""
+	import frappe.utils
+
+	clock = SimpleNamespace(now=0.0, on_tick=lambda: None, persisted=[], progress=[])
+
+	def sleep(seconds):
+		clock.now += seconds
+		clock.on_tick()
+
+	monkeypatch.setattr(frappe.utils, "now_datetime", lambda: STOPPED_AT, raising=False)
+	monkeypatch.setattr(analyze, "is_scheduler_disabled", lambda: False)
+	monkeypatch.setattr(analyze, "_apply_nice", lambda: None)
+	monkeypatch.setattr(analyze.time, "monotonic", lambda: clock.now)
+	monkeypatch.setattr(analyze.time, "sleep", sleep)
+	monkeypatch.setattr(analyze, "_publish_progress", lambda percent, text, uuid: clock.progress.append(text))
+	monkeypatch.setattr(analyze, "_fetch_recordings",
+		lambda uuids: iter([r for r in delivery.recordings if r["uuid"] in uuids]))
+	monkeypatch.setattr(analyze, "_persist", lambda docname, context, recordings, *a: clock.persisted.append(
+		(list(context.warnings), [r["uuid"] for r in recordings])))
+	return clock
+
+
+def _report(warnings):
+	"""The report of a session with these stored analyzer warnings."""
+	doc = _fake_doc(analyzer_warnings="\n".join(warnings) or None)
+	return renderer.render(doc, recordings=[])
+
+
+def test_a_request_still_running_at_stop_is_in_the_report(live, delivery, waiting, monkeypatch):  # noqa: F811
+	# The real hooks and session state; only Redis, the database and the clock are fakes.
+	import frappe
+
+	monkeypatch.setattr(frappe, "cache", live.redis)
+	monkeypatch.setattr(frappe, "local", live.local)
+	monkeypatch.setattr(analyze, "session", session)
+	delivery.recordings = []
+	hc.before_request()
+	session.clear_active_session(ALICE)  # Stop, while the request is still running
+
+	def request_goes_on():
+		if waiting.now == 2:
+			hc.after_request()  # registered, not saved yet
+		elif waiting.now == 3:
+			send_response(live.local)
+			delivery.recordings.append({"uuid": "rec-1", "calls": []})
+
+	waiting.on_tick = request_goes_on
+
+	analyze.run("s1")
+
+	assert delivery.status == "Ready"
+	assert [uuids for _, uuids in waiting.persisted] == [["rec-1"]]
+	assert waiting.now == 3  # not before Frappe had saved the recording
+	assert MISSING_TITLE not in _report(waiting.persisted[0][0])
+	assert waiting.progress.count("Waiting for 1 request(s) to finish…") == 3
+
+
+@pytest.mark.parametrize("inline, waited", [(False, 30), (True, 0)])
+def test_a_request_that_never_ends_is_named_in_the_report(delivery, waiting, monkeypatch, inline, waited):
+	# Inline, the analysis runs inside the Stop request, so it does not wait.
+	monkeypatch.setattr(analyze, "is_scheduler_disabled", lambda: inline)
+	delivery.open = {"slow"}
+
+	analyze.run("s")
+
+	assert waiting.now == waited
+	html = _report(waiting.persisted[0][0])
+	assert MISSING_TITLE in html
+	assert ("1 request had not finished when the analysis started (it was still running, or its server process "
+		"stopped), so this report does not include it. Record the flow again and click Stop after the last page "
+		"has finished loading.") in html
+	assert delivery.status == "Ready"
+
+
+def test_the_report_counts_the_unfinished_requests(delivery, waiting):
+	delivery.open = {"slow", "slower"}
+
+	analyze.run("s")
+
+	assert ("2 requests had not finished when the analysis started (they were still running, or their server "
+		"processes stopped), so this report does not include them.") in _report(waiting.persisted[0][0])
+
+
+@pytest.mark.parametrize("stopped_at, waited", [
+	(STOPPED_AT - timedelta(seconds=10), 20),
+	# So a Retry long after Stop does not wait again for a request whose process was killed.
+	(STOPPED_AT - timedelta(minutes=5), 0),
+	# A clock that moved back, or a row without a Stop time, never makes the wait longer.
+	(STOPPED_AT + timedelta(hours=1), 30),
+	(None, 30),
+])
+def test_the_wait_is_counted_from_stop(delivery, waiting, stopped_at, waited):
+	delivery.open = {"slow"}
+	delivery.stopped_at = stopped_at
+
+	analyze.run("s")
+
+	assert waiting.now == waited
+	assert "1 request had not finished" in _report(waiting.persisted[0][0])
+
+
+def test_a_registered_request_is_not_called_missing(delivery, waiting, monkeypatch):
+	monkeypatch.setattr(analyze, "is_scheduler_disabled", lambda: True)
+	delivery.open = {"r"}  # its recording is registered and saved, it has not left the list yet
+
+	analyze.run("s")
+
+	assert [uuids for _, uuids in waiting.persisted] == [["r"]]
+	assert MISSING_TITLE not in _report(waiting.persisted[0][0])
+
+
+def test_a_request_that_ends_between_the_two_reads_is_not_lost(delivery, waiting, monkeypatch):
+	monkeypatch.setattr(analyze, "is_scheduler_disabled", lambda: True)
+	delivery.open = {"slow"}
+	ended = []
+
+	def then_the_request_ends(read):
+		def wrapped(session_uuid):
+			result = read(session_uuid).copy()
+			if "Fetching recordings" in waiting.progress and not ended:
+				ended.append(True)
+				delivery.requested.append("slow")
+				delivery.recordings.append({"uuid": "slow", "calls": []})
+				delivery.open.clear()
+			return result
+
+		return wrapped
+
+	for name in ("open_requests", "get_recordings"):
+		monkeypatch.setattr(analyze.session, name, then_the_request_ends(getattr(analyze.session, name)))
+
+	analyze.run("s")
+
+	warnings, uuids = waiting.persisted[0]
+	assert uuids == ["r", "slow"]
+	assert MISSING_TITLE not in _report(warnings)
+
+
+def test_an_unreadable_list_does_not_fail_the_analysis(delivery, waiting, monkeypatch):
+	def down(session_uuid):
+		raise ConnectionError("redis is down")
+
+	monkeypatch.setattr(analyze.session, "open_requests", down)
+
+	analyze.run("s")
+
+	assert delivery.status == "Ready" and waiting.now == 0
+
+
+def test_the_wait_comes_before_the_jobs_and_the_single_flight_flag(delivery, waiting, monkeypatch):
+	# A running request can still queue a job, and other sessions must not be held up.
+	order = []
+	delivery.open = {"slow"}
+
+	def request_ends():
+		order.append("wait")
+		delivery.open.clear()
+
+	waiting.on_tick = request_ends
+	monkeypatch.setattr(analyze, "_bg_wait_for_pending_jobs", lambda *a: order.append("jobs") or 0)
+	delivery.on_acquire = lambda: order.append("flag")
+
+	analyze.run("s")
+
+	assert order == ["wait", "jobs", "flag"]
+
+
+def test_an_empty_session_names_the_open_request(delivery, waiting, monkeypatch):
+	from optimus import managed
+
+	doc = SimpleNamespace(analyzer_warnings=None)
+	monkeypatch.setattr(analyze.frappe, "get_doc", lambda *a: doc, raising=False)
+	monkeypatch.setattr(managed, "save_session", lambda d: None)
+	monkeypatch.setattr(analyze, "_finalize_with_empty_session", _FINALIZE_EMPTY)
+	delivery.requested, delivery.recordings, delivery.open = [], [], {"slow"}
+
+	analyze.run("s")
+
+	assert delivery.status == "Ready"
+	assert "1 request had not finished" in _report([doc.analyzer_warnings or ""])
+	# The stored summary, shown on the session form, does not say that no request was made.
+	assert "No finished request was recorded during this session." in doc.summary_html
+	assert "no requests were made" not in doc.summary_html
+
+
+@pytest.mark.parametrize("total_requests, said", [
+	(3, "No finding in the recorded data. Some data is missing, see above."),
+	(0, "No request was recorded. Some data is missing, see above."),
+])
+def test_the_headline_does_not_call_a_session_with_missing_data_clean(total_requests, said):
+	doc = _fake_doc(analyzer_warnings="Missing data: one thing.", total_requests=total_requests)
+
+	html = renderer.render(doc, recordings=[])
+
+	assert said in html
+	assert "Nothing to fix" not in html
+	assert "all under threshold" not in html
+	# A session with all its data keeps the clean headline.
+	assert "Nothing to fix in this session" in renderer.render(_fake_doc(), recordings=[])
+
+
+def test_a_report_with_missing_data_never_says_all_is_well():
+	import json
+
+	from optimus.analyzers.base import AnalyzeContext
+
+	note = analyze._open_requests_warning(1)
+	action = SimpleNamespace(action_label="frappe.desk.form.load.getdoc", event_type="HTTP Request",
+		http_method="GET", path="/api/method/frappe.desk.form.load.getdoc", recording_uuid="r1", duration_ms=40.0,
+		queries_count=3, query_time_ms=5.0, slowest_query_ms=2.0, call_tree_json=None, idx=1)
+	table = {"table": "tabToDo", "queries": 3, "consolidated_time_ms": 5.0, "reads": 3, "writes": 0,
+		"write_count": 0, "index_candidates": [{"column": "status", "sources": ["where"], "hits": 3}]}
+
+	def report(warnings):
+		doc = _fake_doc(analyzer_warnings=warnings, actions=[action], table_breakdown_json=json.dumps([table]))
+		return renderer.render(doc, recordings=[])
+
+	complete, incomplete = report(None), report(note)
+
+	for said in (
+		"Nothing to fix",
+		"all under threshold",
+		"none detected",
+		"We checked your flow for the usual culprits",
+		"nothing significant turned up",
+		"already well-optimized",
+		"No significant performance issues detected.",
+		"&check; Clear",
+		"No queries cleared",
+		"adding an index here is low-risk",
+	):
+		assert said in complete  # a report with all its data says what it did before
+		assert said not in incomplete
+	for said in (
+		"none in the recorded data",
+		"No significant issue found in the recorded data.",
+		"No query in the recorded data cleared",
+		"No writes in the recorded data; assess the write cost in production.",
+	):
+		assert said in incomplete
+		assert said not in complete
+	# The summary stored by the analysis, shown on the session form.
+	context = AnalyzeContext(session_uuid="s", docname="doc")
+	context.warnings.append(note)
+	stored = analyze._build_summary_html(context, 0)
+	assert "nothing significant turned up" not in stored and "well-optimized" not in stored
+	assert "potential issue" not in stored and "potential issue" not in incomplete

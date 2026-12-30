@@ -63,6 +63,7 @@ when you add a new key; the audit test asserts this table matches
 | `profiler:session:<session_uuid>:recordings` | set | raw UUIDs | none (explicit delete) | SADD per recording. |
 | `profiler:session:<session_uuid>:pending_jobs` | set | raw RQ job IDs | none (explicit delete) | SADD on enqueue, SREM on completion. |
 | `profiler:session:<session_uuid>:jobs` | hash → JSON | **raw JSON** (Lua-written via `_raw_redis`) | none (explicit delete) | See § 5 "Dual-encoding hazard". |
+| `profiler:session:<session_uuid>:in_flight` | set | raw UUIDs | `JOB_KEYS_TTL_SECONDS` (`timing.py`), until the session cleanup | One member per recorded web request that has not ended; analyze waits a short time for it to empty. |
 
 ### 2.2 Per-recording artefacts
 

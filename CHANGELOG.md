@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.234] - 2026-12-31
+
+### Fixed
+
+- Clicking Stop while a recorded request was still running left that request out of the report without a note. The analysis now waits up to 30 seconds for it, and the report says at the top when a request had not finished. A report with missing data no longer says that all is well. When the scheduler is disabled there is no wait, only the note.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

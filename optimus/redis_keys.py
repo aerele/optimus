@@ -79,6 +79,13 @@ def session_pending_jobs(session_uuid: str) -> str:
 	return f"profiler:session:{session_uuid}:pending_jobs"
 
 
+def session_in_flight(session_uuid: str) -> str:
+	"""Set of the recording uuids of web requests that have not ended yet, so the analysis can
+	wait for them. SADD in ``before_request``, SREM after Frappe has saved the recording.
+	TTL: ``timing.JOB_KEYS_TTL_SECONDS``; ``delete_session_state`` deletes it."""
+	return f"profiler:session:{session_uuid}:in_flight"
+
+
 def session_jobs(session_uuid: str) -> str:
 	"""Per-job tracking hash. Fields are job IDs; values are JSON-encoded dicts
 	written by the ``_MERGE_JOB_META_LUA`` Lua script via :func:`_raw_redis`, NOT
@@ -291,6 +298,7 @@ KEY_PATTERNS: tuple[str, ...] = (
 	"profiler:session:<session_uuid>:recordings",
 	"profiler:session:<session_uuid>:pending_jobs",
 	"profiler:session:<session_uuid>:jobs",
+	"profiler:session:<session_uuid>:in_flight",
 	"profiler:tree:<recording_uuid>",
 	"profiler:sidecar:<recording_uuid>",
 	"profiler:infra:<recording_uuid>",

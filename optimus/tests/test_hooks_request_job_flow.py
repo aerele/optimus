@@ -8,8 +8,11 @@ import types
 import pytest
 
 from optimus import hooks_callbacks as hc
+from optimus import session
 
 frappe = hc.frappe  # patch the module object hc really uses
+ALICE = "alice@example.com"
+IN_FLIGHT = "profiler:session:s1:in_flight"
 
 
 class FakeStore:
@@ -33,6 +36,9 @@ class FakeStore:
 
 	def is_draining(self, uuid):
 		return uuid in self.draining
+
+	def state_gone(self, uuid):
+		return False
 
 	def register_recording(self, session_uuid, recording_uuid, user=None):
 		self.registered.append((session_uuid, recording_uuid, user))
@@ -113,6 +119,209 @@ def env(monkeypatch):
 		lambda su, jid: (state.bg_finished.append((su, jid)), store.order.append("track_bg_job_finished")),
 	)
 	return state
+
+
+class SessionRedis:
+	"""``frappe.cache`` for the real session module: plain keys, sets, hashes and expiries."""
+
+	def __init__(self):
+		self.data = {}
+		self.ttls = {}
+		self.hashes = {}
+
+	def make_key(self, key, *a, **kw):
+		return key
+
+	def get(self, key):
+		return self.data.get(key)
+
+	def get_value(self, key, *a, **kw):
+		return self.data.get(key)
+
+	def set_value(self, key, value, *a, **kw):
+		self.data[key] = value
+
+	def delete_value(self, key, *a, **kw):
+		self.data.pop(key, None)
+		self.ttls.pop(key, None)
+
+	def sadd(self, key, *values):
+		self.data.setdefault(key, set()).update(values)
+
+	def srem(self, key, *values):
+		members = self.data.get(key, set())
+		members.difference_update(values)
+		if not members:
+			self.delete_value(key)  # Redis drops an empty set
+
+	def smembers(self, key):
+		return set(self.data.get(key, ()))
+
+	def expire_key(self, key, ttl):
+		if key in self.data:
+			self.ttls[key] = ttl
+
+	def hset(self, name, key, value):
+		self.hashes.setdefault(name, {})[key] = value
+
+
+class Recorder:
+	"""Frappe's recorder as far as the hooks see it: ``dump`` saves unless Optimus turned it off."""
+
+	def __init__(self, redis, uuid="rec-1"):
+		self.redis, self.uuid, self._recording = redis, uuid, True
+		self.cleaned = False
+		self.listed_when_saved = None
+
+	def cleanup(self):
+		self.cleaned = True
+
+	def dump(self):
+		if self._recording:
+			self.listed_when_saved = self.redis.smembers(IN_FLIGHT)
+			self.redis.hset("recorder:request", self.uuid, {"uuid": self.uuid})
+
+
+class Callbacks(list):
+	"""``request.after_response``, Frappe's CallbackManager."""
+
+	add = list.append
+
+
+def send_response(local):
+	"""What Frappe 15 and 16 do once the response is sent: ``recorder.dump``, then the callbacks
+	the request added, in order."""
+	local._recorder.dump()
+	for callback in local.request.after_response:
+		callback()
+
+
+@pytest.fixture
+def live(env, monkeypatch):
+	"""A recording session in the real session state on a fake Redis, and one request from Alice."""
+	redis = SessionRedis()
+	monkeypatch.setattr(hc, "session", session)
+	monkeypatch.setattr(session, "_RAW_REDIS", None)
+	monkeypatch.setattr(frappe, "cache", redis, raising=False)
+	monkeypatch.setattr(frappe, "conf", {}, raising=False)
+	monkeypatch.setattr(
+		frappe.recorder, "record", lambda **kw: setattr(env.local, "_recorder", Recorder(redis)), raising=False
+	)
+	env.local.request = types.SimpleNamespace(path="/api/method/ping", after_response=Callbacks())
+	session.set_session_meta("s1", {"user": ALICE, "capture_python_tree": False})
+	redis.set_value(f"profiler:active:{ALICE}", "s1")
+	env.redis = redis
+	return env
+
+
+class TestOpenRequests:
+	"""A recorded request stays listed until Frappe has saved its recording, so analyze can wait."""
+
+	def test_a_request_is_listed_until_its_recording_is_saved(self, live):
+		hc.before_request()
+
+		assert live.redis.smembers(IN_FLIGHT) == {"rec-1"}
+		assert live.redis.ttls[IN_FLIGHT] > 0
+
+		hc.after_request()
+
+		# Frappe has not saved the recording yet: it does that after the response.
+		assert live.redis.smembers(IN_FLIGHT) == {"rec-1"}
+		assert session.get_recordings("s1") == ["rec-1"]
+
+		send_response(live.local)
+
+		assert live.local._recorder.listed_when_saved == {"rec-1"}
+		assert IN_FLIGHT not in live.redis.data
+
+	def test_a_request_on_a_shared_frappe_recorder_is_listed_too(self, live):
+		live.local._recorder = Recorder(live.redis, "shared")
+
+		hc.before_request()
+
+		assert live.recorded == []
+		assert live.redis.smembers(IN_FLIGHT) == {"shared"}
+
+		send_response(live.local)
+
+		assert IN_FLIGHT not in live.redis.data
+
+	def test_a_request_whose_after_hook_was_skipped_leaves_the_list(self, live):
+		# Another app's failing after_request hook stops Frappe before it reaches ours.
+		hc.before_request()
+		assert live.redis.smembers(IN_FLIGHT) == {"rec-1"}
+
+		send_response(live.local)
+
+		assert IN_FLIGHT not in live.redis.data
+
+	def test_a_request_that_ends_after_the_cleanup_leaves_no_key(self, live):
+		hc.before_request()
+		session.clear_active_session(ALICE)  # Stop, then the analysis finished without this request
+		session.delete_session_state("s1")
+
+		hc.after_request()
+		send_response(live.local)
+
+		assert [key for key in live.redis.data if "s1" in key] == []
+		assert live.redis.hashes == {}  # Frappe saved nothing
+		assert live.local._recorder.cleaned
+		assert live.errors == []
+
+	def test_the_cleanup_deletes_the_list_of_a_request_that_never_ended(self, live):
+		hc.before_request()
+		assert live.redis.smembers(IN_FLIGHT) == {"rec-1"}
+
+		session.delete_session_state("s1")
+
+		assert IN_FLIGHT not in live.redis.data
+
+	def test_a_request_without_a_session_makes_one_redis_call(self, live, monkeypatch):
+		live.redis.delete_value(f"profiler:active:{ALICE}")
+		calls = []
+
+		class _Counted:
+			def __getattr__(self, name):
+				def call(*args, **kw):
+					calls.append((name, args[0]))
+					return getattr(live.redis, name)(*args, **kw)
+
+				return call
+
+		monkeypatch.setattr(frappe, "cache", _Counted(), raising=False)
+
+		hc.before_request()
+		hc.after_request()
+
+		assert calls == [("get_value", f"profiler:active:{ALICE}")]
+		assert live.local.request.after_response == []
+
+	def test_redis_errors_on_the_list_never_break_the_request(self, live, monkeypatch):
+		def down(*a, **kw):
+			raise ConnectionError("redis is down")
+
+		for name in ("srem", "expire_key", "get"):
+			monkeypatch.setattr(live.redis, name, down)
+		sadd = live.redis.sadd
+		monkeypatch.setattr(live.redis, "sadd", lambda key, *v: down() if key == IN_FLIGHT else sadd(key, *v))
+		monkeypatch.setattr(session, "expire_key", lambda *a: None)  # the pointer refresh
+
+		hc.before_request()
+		hc.after_request()
+		send_response(live.local)
+
+		assert live.errors == []
+		assert live.local._recorder.listed_when_saved is not None  # Frappe still saved it
+		assert session.get_recordings("s1") == ["rec-1"]  # no answer from Redis is not "cleaned up"
+
+	def test_a_request_without_after_response_callbacks_is_not_listed(self, live):
+		live.local.request = types.SimpleNamespace(path="/api/method/ping")
+
+		hc.before_request()
+
+		assert IN_FLIGHT not in live.redis.data  # nothing would take it off the list
+		assert live.errors == []
+		assert live.local.optimus_infra_start == {"cpu": 1}
 
 
 class TestBeforeRequest:

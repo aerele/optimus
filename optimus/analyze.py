@@ -49,6 +49,7 @@ from optimus.analyzers import (
 from optimus.analyzers.base import (
 	_DUR_SEP,
 	INDEX_FINDING_TYPES,
+	MISSING_DATA_PREFIX,
 	SEVERITY_ORDER,
 	UNKNOWN_SEVERITY_RANK,
 	AnalyzeContext,
@@ -62,6 +63,7 @@ from optimus.dbdialect import get_dialect
 from optimus.redaction import LITERALS_MASKED_KEY, OMITTED_SQL
 from optimus.timing import (
 	ANALYZE_TOTAL_BUDGET_SECONDS,
+	CAPTURE_WAIT_SECONDS,
 	MAX_BG_JOB_WAIT_SECONDS,
 	RECORDING_DATA_TTL_SECONDS,
 	SINGLEFLIGHT_MAX_WAIT_SECONDS,
@@ -942,6 +944,9 @@ def run(session_uuid: str, _bg_wait_until: float | None = None,
 	try:
 		if frappe.db.get_value("Optimus Session", docname, "status") not in _ANALYZE_PENDING:
 			return  # Late queue/janitor delivery must not reopen a completed session.
+		# First, because a request can enqueue a job until it ends, and before the single-flight
+		# flag, so other sessions can be analyzed meanwhile.
+		_wait_for_open_requests(session_uuid, docname)
 		# v0.6.0: wait for the background jobs the profiled flow enqueued to
 		# finish before gathering recordings so jobs a worker picks up
 		# shortly after Stop aren't lost. Re-enqueues self (yielding the
@@ -975,7 +980,10 @@ def run(session_uuid: str, _bg_wait_until: float | None = None,
 		)
 		_publish_progress(5, "Fetching recordings", session_uuid)
 
+		# Read before the recordings: a request that ends in between is then in both, not in neither.
+		open_requests = _open_requests(session_uuid)
 		recording_uuids = session.get_recordings(session_uuid)
+		requests_unfinished = len(open_requests - set(recording_uuids))
 		# v0.3.0: _fetch_recordings is now a generator. Materialize here
 		# for the analyzer pipeline (which makes multiple passes), but
 		# each recording's pyi_session is dropped after call_tree finishes
@@ -997,7 +1005,7 @@ def run(session_uuid: str, _bg_wait_until: float | None = None,
 				had_queries = False
 			if had_queries:
 				raise SnapshotUnavailable("snapshot_inputs_missing")
-			if not _with_active_analysis(docname, lambda: _finalize_with_empty_session(docname)):
+			if not _with_active_analysis(docname, lambda: _finalize_with_empty_session(docname, requests_unfinished)):
 				return
 			if not _with_active_analysis(docname, lambda: _render_and_attach_reports(docname, [])):
 				return
@@ -1024,6 +1032,9 @@ def run(session_uuid: str, _bg_wait_until: float | None = None,
 		omitted_warning = _omitted_values_warning(recordings)
 		if omitted_warning:
 			context.warnings.append(omitted_warning)
+
+		if requests_unfinished:
+			context.warnings.append(_open_requests_warning(requests_unfinished))
 
 		# v0.6.0: if we hit the wait cap with jobs still running, say so.
 		if bg_jobs_unfinished:
@@ -3673,7 +3684,9 @@ def _build_summary_html(
 				f"{dur(slowest_ms)}."
 			)
 
-	if not findings:
+	# With data missing, nothing shows that the flow is fine, so the reassurance is left out.
+	incomplete = any(w.startswith(MISSING_DATA_PREFIX) for w in context.warnings)
+	if not findings and not incomplete:
 		# Two-bullet reassurance (was one block of two <p>s pre-v0.7.x).
 		parts.append(
 			"We checked your flow for the usual culprits - "
@@ -3692,7 +3705,7 @@ def _build_summary_html(
 			"Try running the profiler again with a larger dataset for "
 			"more insight."
 		)
-	else:
+	elif findings:
 		total_issues = high + medium + low
 		bits = []
 		if high:
@@ -3718,19 +3731,67 @@ def _build_summary_html(
 	)
 
 
-def _finalize_with_empty_session(docname: str) -> None:
+def _open_requests_warning(count: int) -> str:
+	# A killed process never takes its request off the list, so "still running" is only one cause.
+	if count == 1:
+		subject, why, them = "1 request", "it was still running, or its server process stopped", "it"
+	else:
+		subject, why, them = f"{count} requests", "they were still running, or their server processes stopped", "them"
+	return (
+		f"{MISSING_DATA_PREFIX}{subject} had not finished when the analysis started ({why}), so this report does "
+		f"not include {them}. Record the flow again and click Stop after the last page has finished loading."
+	)
+
+
+def _open_requests(session_uuid: str) -> set[str]:
+	return safe_call.best_effort(lambda: session.open_requests(session_uuid), set())
+
+
+def _wait_for_open_requests(session_uuid: str, docname: str) -> None:
+	"""Wait until CAPTURE_WAIT_SECONDS after Stop for recorded web requests to end.
+
+	Counted from Stop, so a Retry does not wait again for a request whose process was killed. An
+	inline analysis (scheduler disabled) never waits: it runs inside the Stop request."""
+	deadline = None
+	while (running := _open_requests(session_uuid)) and not is_scheduler_disabled():
+		if deadline is None:
+			deadline = time.monotonic() + _capture_wait_left(docname)
+		if time.monotonic() >= deadline:
+			return
+		_publish_progress(1, f"Waiting for {len(running)} request(s) to finish…", session_uuid)
+		time.sleep(1)
+
+
+def _capture_wait_left(docname: str) -> float:
+	def _left() -> float:
+		from frappe.utils import now_datetime
+
+		stopped_at = frappe.db.get_value("Optimus Session", docname, "stopped_at")
+		return CAPTURE_WAIT_SECONDS - (now_datetime() - stopped_at).total_seconds()
+
+	return min(safe_call.best_effort(_left, CAPTURE_WAIT_SECONDS), CAPTURE_WAIT_SECONDS)
+
+
+def _finalize_with_empty_session(docname: str, requests_unfinished: int = 0) -> None:
 	"""Save the empty-session summary; the caller renders the report, then marks Ready."""
 	doc = frappe.get_doc("Optimus Session", docname)
+	if requests_unfinished:
+		doc.analyzer_warnings = _open_requests_warning(requests_unfinished)
 	doc.total_requests = 0
 	doc.total_queries = 0
 	# v0.7.x: same bullet shape as the populated Summary for visual
 	# consistency a single <li> inside <ul> reads as a deliberate
 	# summary line rather than dangling prose.
+	nothing = (
+		"No finished request was recorded during this session."
+		if requests_unfinished
+		else "No traffic was recorded during this session. Either no requests "
+		"were made, or the session was stopped before any flow was performed."
+	)
 	doc.summary_html = (
 		'<ul class="small" style="margin: 4px 0 0 18px; padding: 0; '
 		'line-height: 1.7;">\n'
-		"<li>No traffic was recorded during this session. Either no requests "
-		"were made, or the session was stopped before any flow was performed.</li>\n"
+		f"<li>{nothing}</li>\n"
 		"</ul>"
 	)
 	from optimus.managed import save_session
