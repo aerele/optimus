@@ -42,27 +42,22 @@ def test_identify_args_handles_missing_name():
 
 
 def test_identify_args_get_doc_with_dict_arg():
-	"""frappe.get_doc({"doctype": "X", "name": "Y", ...}) dict form must yield a
-	hashable identifier (returning the dict as-is once made the bucket key
-	unhashable and crashed the redundant_calls analyzer)."""
+	"""frappe.get_doc({"doctype": "X", "name": "Y", ...}) builds a document in memory, so it has no
+	identifier. The pair must stay hashable (returning the dict as-is once made the redundant_calls
+	bucket key unhashable and crashed the analyzer)."""
 	doc_dict = {
 		"doctype": "Sales Invoice",
 		"name": "SI-2026-00042",
 		"items": [{"item_code": "X"}],
 	}
 	raw, safe = capture._identify_args("get_doc", (doc_dict,), {})
-	# Both raw and safe must be tuples of strings (hashable!)
-	assert raw == ("Sales Invoice", "SI-2026-00042")
-	assert safe[0] == "Sales Invoice"
-	assert len(safe[1]) == 12  # hashed name
-	# Must be hashable for use as a dict key
+	assert (raw, safe) == (None, None)
 	hash(raw)
 	hash(safe)
 
 
 def test_identify_args_get_doc_with_islocal_dict():
-	"""An unsaved doc (``__islocal=1``, no final name) must report name=None rather
-	than capturing a transient temp name."""
+	"""An unsaved doc (``__islocal=1``) is not a fetch either; no temp name is captured."""
 	doc_dict = {
 		"doctype": "Sales Invoice",
 		"name": "new-sales-invoice-fmoblfwoxh",  # transient temp name
@@ -70,9 +65,7 @@ def test_identify_args_get_doc_with_islocal_dict():
 		"__unsaved": 1,
 	}
 	raw, safe = capture._identify_args("get_doc", (doc_dict,), {})
-	# Name should be None we don't want temp names polluting the buckets
-	assert raw == ("Sales Invoice", None)
-	assert safe == ("Sales Invoice", None)
+	assert (raw, safe) == (None, None)
 
 
 def test_identify_args_has_permission_correct_signature():
