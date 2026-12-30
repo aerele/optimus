@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.214] - 2026-12-30
+
+### Fixed
+
+- Line profiling now keeps the findings of functions that share a name, such as `validate` in several modules.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

@@ -15,6 +15,8 @@ per-line timings) into findings plus a per-function aggregate.
 
 import json
 import re
+from collections import Counter
+from collections.abc import Collection
 
 from optimus import safe_call
 from optimus.analyzers.base import AnalyzerResult, dur
@@ -112,26 +114,26 @@ def _strip_line_comment(content: str) -> str:
 def _detect_pass_through_callee(
 	content: str,
 	self_qualname: str,
-	instrumented: set[str],
+	instrumented: Collection[str],
 ) -> str | None:
 	"""If the hot line is a call into another instrumented function, return that
 	callee's qualname, else None.
 
 	Matches the (comment-stripped) line against ``\\bQ\\s*\\(`` for each other
 	instrumented qualname Q; self-recursion is excluded. When several appear on
-	one line (``a(b(c()))``) the last in iteration order is returned; the caller
-	walks ``passthrough_to`` transitively, so any present qualname anchors the chain.
+	one line (``a(b(c()))``) the rightmost is returned, the longer name on a tie;
+	the caller walks ``passthrough_to`` transitively.
 	"""
 	stripped = _strip_line_comment(content or "")
 	if not stripped:
 		return None
-	last_match: str | None = None
+	ends: dict[str, int] = {}
 	for q in instrumented:
 		if q == self_qualname or not q:
 			continue
-		if re.search(r"\b" + re.escape(q) + r"\s*\(", stripped):
-			last_match = q
-	return last_match
+		for match in re.finditer(r"\b" + re.escape(q) + r"\s*\(", stripped):
+			ends[q] = match.end()
+	return max(ends, key=lambda q: (ends[q], len(q)), default=None)
 
 
 def _looks_like_call_site(content: str) -> bool:
@@ -250,16 +252,16 @@ def _summary_for_function(fn: dict, invoked: bool) -> dict:
 
 def _qualname_of(fn: dict) -> str:
 	"""Resolve fn's qualname, falling back to the last segment of its
-	dotted_path. Used to key the per-function classification map."""
+	dotted_path: the name a source line or a call-tree frame calls it by."""
 	return fn.get("qualname") or fn["dotted_path"].rsplit(".", 1)[-1]
 
 
 def _build_call_chain(
-	leaf_qualname: str,
+	leaf_path: str,
 	classifications: dict,
 	callers_to: dict,
 ) -> list[dict]:
-	"""Walk upward from a leaf qualname to assemble its call chain.
+	"""Walk upward from a leaf's dotted_path to assemble its call chain.
 
 	Returns an ordered list (outermost → leaf) of steps shaped
 	``{dotted_path, qualname, file, lineno, content, total_ms, hits}``, each the
@@ -267,35 +269,35 @@ def _build_call_chain(
 	pass-through caller (a single-step chain isn't worth rendering). With
 	multiple callers, follows the hottest (by function-total ``total_ms``) at each step.
 	"""
-	seen: set[str] = {leaf_qualname}
-	chain_qualnames: list[str] = [leaf_qualname]
-	cursor = leaf_qualname
+	seen: set[str] = {leaf_path}
+	chain_paths: list[str] = [leaf_path]
+	cursor = leaf_path
 	while True:
-		callers = [q for q in callers_to.get(cursor, []) if q not in seen]
+		callers = [p for p in callers_to.get(cursor, []) if p not in seen]
 		if not callers:
 			break
 
-		def _caller_total_ms(q: str) -> float:
-			lines = classifications[q]["fn"].get("lines") or []
+		def _caller_total_ms(path: str) -> float:
+			lines = classifications[path]["fn"].get("lines") or []
 			return sum((line.get("total_ms") or 0) for line in lines)
 
 		chosen = max(callers, key=_caller_total_ms)
-		chain_qualnames.append(chosen)
+		chain_paths.append(chosen)
 		seen.add(chosen)
 		cursor = chosen
 
-	if len(chain_qualnames) == 1:
+	if len(chain_paths) == 1:
 		return []
 
 	# Reverse to outer→leaf order.
-	chain_qualnames.reverse()
+	chain_paths.reverse()
 	chain: list[dict] = []
-	for q in chain_qualnames:
-		entry = classifications[q]
+	for path in chain_paths:
+		entry = classifications[path]
 		fn = entry["fn"]
 		hottest = entry.get("hottest") or {}
 		chain.append({
-			"qualname": q,
+			"qualname": _qualname_of(fn),
 			"dotted_path": fn.get("dotted_path") or "",
 			"file": fn.get("file"),
 			"lineno": hottest.get("lineno"),
@@ -382,29 +384,29 @@ def analyze(
 	summaries: list[dict] = []
 	warnings: list[str] = []
 
-	instrumented_qualnames = {_qualname_of(fn) for fn in results_json}
+	# A name that several picks share does not say which one a line or a frame means, so it
+	# never suppresses a finding.
+	name_counts = Counter(_qualname_of(fn) for fn in results_json)
+	unique = {_qualname_of(fn): fn for fn in results_json if name_counts[_qualname_of(fn)] == 1}
+	unique_files = {name: fn.get("file") for name, fn in unique.items()}
 
 	# Phase A: classify each function's hot line as leaf or pass-through.
 	classifications: dict[str, dict] = {}
 	for fn in results_json:
-		qualname = _qualname_of(fn)
+		qualname, path = _qualname_of(fn), fn["dotted_path"]
 		invoked = _function_invoked(fn)
 		summaries.append(_summary_for_function(fn, invoked))
 		if not invoked:
-			classifications[qualname] = {"invoked": False, "fn": fn}
+			classifications[path] = {"invoked": False, "fn": fn}
 			continue
 		lines = fn["lines"]
 		hottest = max(lines, key=lambda l: l.get("total_ms") or 0)
-		passthrough_to = _detect_pass_through_callee(
-			hottest.get("content") or "",
-			qualname,
-			instrumented_qualnames,
-		)
+		callee = _detect_pass_through_callee(hottest.get("content") or "", qualname, unique)
 		# Phase-1 ancestry fallback: the wrapper's hot line might call
 		# an uninstrumented intermediate (regex misses it) whose own
 		# descendant IS instrumented. Walking phase-1's call tree
 		# bridges that gap.
-		if passthrough_to is None and call_trees:
+		if callee is None and call_trees and qualname in unique:
 			try:
 				from optimus.line_profile.picker import (
 					deepest_instrumented_descendant,
@@ -413,35 +415,32 @@ def analyze(
 				deepest_instrumented_descendant = None  # type: ignore[assignment]
 			if deepest_instrumented_descendant is not None:
 				for tree in call_trees:
-					candidate = deepest_instrumented_descendant(
-						tree, qualname, instrumented_qualnames,
-					)
-					if candidate and candidate != qualname:
-						passthrough_to = candidate
+					callee = deepest_instrumented_descendant(tree, qualname, unique, files=unique_files)
+					if callee:
 						break
-		classifications[qualname] = {
+		classifications[path] = {
 			"invoked": True,
 			"fn": fn,
 			"hottest": hottest,
-			"passthrough_to": passthrough_to,
+			"passthrough_to": unique[callee]["dotted_path"] if callee else None,
 		}
 
-	# Reverse map: callee qualname → list of caller qualnames whose hot
-	# line passes through to it. Drives chain-building from the leaf up.
+	# Reverse map: callee dotted_path → caller dotted_paths whose hot line
+	# passes through to it. Drives chain-building from the leaf up.
 	callers_to: dict[str, list[str]] = {}
-	for caller_q, c in classifications.items():
+	for caller_path, c in classifications.items():
 		callee = c.get("passthrough_to") if c.get("invoked") else None
 		if callee:
-			callers_to.setdefault(callee, []).append(caller_q)
+			callers_to.setdefault(callee, []).append(caller_path)
 
 	# Phase B: emit findings.
 	# v0.7.x: uninvoked picks no longer each emit a "Function Not Invoked"
 	# finding (they cluttered the Findings list). Collect them and fold into a
 	# single consolidated warning after the loop.
 	uninvoked_paths: list[str] = []
-	for qualname, c in classifications.items():
+	for path, c in classifications.items():
 		if not c["invoked"]:
-			uninvoked_paths.append(c["fn"].get("dotted_path") or qualname)
+			uninvoked_paths.append(path)
 			continue
 		if c["passthrough_to"]:
 			# Suppress defer to the deeper leaf's finding. The chain is
@@ -454,7 +453,7 @@ def analyze(
 		if not severity:
 			continue
 		finding = _hot_line_finding(fn, hottest, severity)
-		chain = _build_call_chain(qualname, classifications, callers_to)
+		chain = _build_call_chain(path, classifications, callers_to)
 		if chain:
 			_attach_call_chain(finding, chain)
 		else:
