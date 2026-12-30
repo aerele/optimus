@@ -1547,7 +1547,7 @@ def export_session(session_uuid: str) -> dict:
 				"queries_count": a.queries_count,
 				"query_time_ms": a.query_time_ms,
 				"slowest_query_ms": a.slowest_query_ms,
-				# v0.3.0: include the call tree (or its overflow marker)
+				# The tree as stored on the row: fitted when it was too large, the full one in a File.
 				"call_tree": _parse_json_field(getattr(a, "call_tree_json", None)),
 			}
 			for a in (doc.actions or [])
