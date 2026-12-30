@@ -229,8 +229,10 @@ class PostgresDialect(Dialect):
 			failure = type(exc).__name__
 		if failure:
 			safe_call.log_error_line(
-				f"optimus: could not read table sizes ({failure}); scans show the planner's row count",
+				f"optimus: could not read the size of {', '.join(missing)} ({failure}); "
+				"scans show the planner's row count",
 				dedupe_seconds=3600,
+				dedupe_key=f"optimus table sizes ({failure})",
 			)
 		return known
 

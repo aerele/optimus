@@ -10,6 +10,7 @@ Table and Low Filter Ratio.
 import json
 
 from optimus.analyzers import explain_flags
+from optimus.dbdialect.base import PG_TABLE_ROWS_KEY
 
 
 def test_full_table_scan_detected(full_scan_recording, empty_context):
@@ -621,10 +622,20 @@ def _scan_findings(empty_context, **plan):
 
 def test_a_small_sort_over_a_big_scan_raises_no_sort_or_temp_finding(empty_context):
 	"""Postgres reads 5M rows but sorts the 3 the filter keeps."""
-	found = _scan_findings(empty_context, rows_examined=5_000_000, rows_out=3)
+	found = _scan_findings(
+		empty_context, rows_examined=5_000_000, rows_out=3, raw={PG_TABLE_ROWS_KEY: 5_000_000}
+	)
 	assert set(found) == {"Full Table Scan"}
 	assert found["Full Table Scan"]["severity"] == "High"
 	assert "(about 5000000 rows, estimated from the table statistics)" in found["Full Table Scan"]["customer_description"]
+
+
+def test_a_scan_whose_table_size_is_not_known_does_not_claim_the_statistics(empty_context):
+	"""No size in pg_class (never analysed, or the lookup failed): the count is the planner's."""
+	found = _scan_findings(empty_context, rows_examined=5, rows_out=5)
+
+	text = found["Full Table Scan"]["customer_description"]
+	assert "(5 rows examined)" in text and "statistics" not in text
 
 
 def test_without_a_returned_row_count_the_rows_examined_gate_the_sort(empty_context):

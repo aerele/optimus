@@ -122,7 +122,8 @@ class TestHeadlineByCategory:
 		)
 		tldr = renderer._compose_tldr([f], _doc())
 		head = str(tldr["headline_markup"])
-		assert "inside a doc event handler" in head
+		assert "in a function that ran during a doc event" in head
+		assert "handler" not in head
 		assert "the slowest one in this session" in head
 		assert "looped_validate" in head
 

@@ -1157,13 +1157,14 @@ def _walk_for_findings(
 				findings.append({
 					"finding_type": "Hook Bottleneck",
 					"severity": severity,
-					"title": f"In {_label_for_title}, the doc event handler {fn_name} took {dur(impact_ms)}",
+					# fn_name can be a helper the handler calls, so the title does not call it one.
+					"title": f"In {_label_for_title}, {fn_name} took {dur(impact_ms)} during a doc event",
 					"customer_description": (
 						f"During *{_label_for_title}*, **{fn_name}** ran as part of a doc event "
 						f"and took {pct_str} of the wall time ({dur(impact_ms)}). Doc events are "
 						"the DocType's own methods and the app hooks that Frappe runs when a "
-						"document is saved, submitted, renamed or deleted, so faster code here "
-						"helps every action of this kind."
+						"document is saved, submitted, cancelled, discarded, renamed or deleted, "
+						"so faster code here helps every action of this kind."
 					),
 					"technical_detail_json": json.dumps({
 						"function": fn_name,

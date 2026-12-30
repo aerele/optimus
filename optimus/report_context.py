@@ -1075,9 +1075,9 @@ def build_report_context(session_doc: Any, ctx: dict) -> dict:
 		"top_queries_suppressed_count": int(ctx.get("top_queries_suppressed_count") or 0),
 		"top_queries_slow_threshold_ms": float(ctx.get("top_queries_slow_threshold_ms") or 0),
 		# B.DI2 Hot Frames section truncation banner data:
-		# {captured, kept, actions_affected, keep_limit}. actions_affected=0 hides it.
+		# {captured, kept, actions_affected, full_trees, note}. actions_affected=0 hides it.
 		"frame_truncation": ctx.get("frame_truncation") or {
-			"captured": 0, "kept": 0, "actions_affected": 0, "keep_limit": 0,
+			"captured": 0, "kept": 0, "actions_affected": 0, "full_trees": 0, "note": "",
 		},
 		"db": _build_db(ctx.get("table_breakdown", []), _fmt_ms, threshold_ms=_threshold_ms),
 		"how_to_read_items": None,

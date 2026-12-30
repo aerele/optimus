@@ -20,7 +20,7 @@ from optimus.analyzers.base import (
 	walk_callsite,
 )
 from optimus.dbdialect import PlanTable
-from optimus.dbdialect.base import to_float, to_int, to_int_or_none
+from optimus.dbdialect.base import PG_TABLE_ROWS_KEY, to_float, to_int, to_int_or_none
 from optimus.dbdialect.mariadb import MariaDBDialect
 
 
@@ -428,10 +428,9 @@ def _inspect_table(pt, normalized_query, action_idx, query_duration, buckets):
 	rows_examined = pt.rows_examined
 	# A Postgres node can return far fewer rows than it reads; the returned rows are what a
 	# sort or a temporary table holds. MariaDB has no separate count.
-	if pt.rows_out is None:
-		rows_sorted, rows_text = rows_examined, f"{rows_examined} rows examined"
-	else:
-		rows_sorted = pt.rows_out
+	rows_sorted = rows_examined if pt.rows_out is None else pt.rows_out
+	rows_text = f"{rows_examined} rows examined"
+	if PG_TABLE_ROWS_KEY in pt.raw:
 		rows_text = f"about {rows_examined} rows, estimated from the table statistics"
 
 	# Full table scan

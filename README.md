@@ -280,7 +280,7 @@ Optimus emits 23 finding types: 19 from the 11 built-in analyzers (tables below)
 | Type | Trigger | Actionable detail |
 |---|---|---|
 | **Slow Hot Path** | A Python subtree consumes > 25% of action wall time AND > 200 ms | Function name + full call tree + SQL leaves grafted under the right frame |
-| **Hook Bottleneck** | Same thresholds as Slow Hot Path, for a function that ran as part of a doc event: the DocType's own methods and the app hooks Frappe runs when a document is saved, submitted, renamed or deleted | Names the doc event handler so the user knows what to optimize |
+| **Hook Bottleneck** | Same thresholds as Slow Hot Path, for a function that ran as part of a doc event: the DocType's own methods and the app hooks Frappe runs when a document is saved, submitted, cancelled, discarded, renamed or deleted | Names the slow function, which may be the handler or a function it calls, so the user knows what to optimize |
 | **Repeated Hot Frame** | The same `file::function` appears in ≥3 actions and consumes ≥500 ms across the session | User-actionable: optimizing this function helps every flow that touches it. v0.5.1 filter skips plumbing (werkzeug, frappe.handler, frappe.utils) but keeps `Document.run_method`, `has_permission`, `make_autoname`, etc. |
 | **Redundant Call** | The same `frappe.get_doc(doctype, name)` / `frappe.cache.get_value(key)` / `has_permission(...)` fired N times from the same callsite (thresholds 5/10/10, configurable) | Callsite + arg hash + *"cache or hoist this call"* |
 

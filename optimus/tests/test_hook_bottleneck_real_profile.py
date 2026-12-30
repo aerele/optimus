@@ -5,10 +5,11 @@
 
 pyinstrument names a method by its bare ``co_name`` (``run_method``), so doc events are told apart by
 the file of the frame that called ``run_method``. The fake sources are compiled under those file names.
+The sampler reads a fake clock that only ``busy`` moves, so each frame takes exactly what the sources say,
+however loaded the machine is.
 """
 
 import sys
-import time
 from types import SimpleNamespace
 
 import frappe
@@ -16,9 +17,10 @@ import pytest
 
 from optimus import settings
 from optimus.analyzers import call_tree
-from optimus.analyzers.base import AnalyzeContext
+from optimus.analyzers.base import AnalyzeContext, dur
 
 pyinstrument = pytest.importorskip("pyinstrument")
+stack_sampler = pytest.importorskip("pyinstrument.stack_sampler")
 
 _BENCH = "/home/erp/bench/apps"
 
@@ -50,6 +52,11 @@ def validate_credit_limit(doc, method=None):
 	busy(0.06)
 """
 
+_HANDLER_SRC = """
+def validate(doc, method=None):
+	helper(doc)
+"""
+
 _ITEMS_SRC = """
 def update_items(doc, method=None):
 	rebuild_prices()
@@ -65,16 +72,23 @@ def sync_stock():
 """
 
 
+_now = [0.0]
+
+
 def _busy(seconds):
-	deadline = time.perf_counter() + seconds
-	while time.perf_counter() < deadline:
-		pass
+	_now[0] += seconds  # the sampler charges it to this stack when the function returns
 
 
 def _load(source, relative_path):
 	namespace = {"busy": _busy}
 	exec(compile(source, f"{_BENCH}/{relative_path}", "exec"), namespace)
 	return namespace
+
+
+@pytest.fixture(autouse=True)
+def _clock(monkeypatch):
+	_now[0] = 0.0
+	monkeypatch.setattr(stack_sampler.get_stack_sampler(), "timer_func", lambda: _now[0])
 
 
 @pytest.fixture(autouse=True)
@@ -107,7 +121,7 @@ def _findings(caller_path, hook, action_label, recorder):
 	session = profiler.last_session
 
 	context = AnalyzeContext(session_uuid="t", docname="t")
-	context.actions = [{"action_label": action_label, "duration_ms": session.duration * 1000}]
+	context.actions = [{"action_label": action_label, "duration_ms": _now[0] * 1000}]
 	return call_tree.analyze([{"pyi_session": session, "calls": []}], context).findings
 
 
@@ -134,13 +148,22 @@ def test_only_frappe_document_code_makes_a_run_method_a_doc_event(caller_path, f
 	assert "validate_credit_limit" in findings[0]["title"]
 
 
-def test_hook_bottleneck_text_names_a_doc_event_handler():
+def test_hook_bottleneck_text_says_the_function_ran_during_a_doc_event():
 	hook = _load(_HOOK_SRC, "my_app/my_app/overrides/sales_invoice.py")["validate_credit_limit"]
 	(finding,) = _findings("frappe/frappe/model/document.py", hook, "Submit Sales Invoice", False)
-	assert finding["title"].startswith(
-		"In Submit Sales Invoice, the doc event handler validate_credit_limit took "
-	)
+	assert finding["title"] == f"In Submit Sales Invoice, validate_credit_limit took {dur(60)} during a doc event"
 	assert "ran as part of a doc event" in finding["customer_description"]
+	assert "submitted, cancelled, discarded" in finding["customer_description"]
+
+
+def test_a_helper_below_the_handler_is_not_called_the_handler():
+	helper = _load(_HOOK_SRC, "my_app/my_app/pricing.py")["validate_credit_limit"]
+	handler = _load(_HANDLER_SRC, "other_app/other_app/overrides.py")
+	handler["helper"] = helper
+	(finding,) = _findings("frappe/frappe/model/document.py", handler["validate"], "Submit Sales Invoice", False)
+
+	assert finding["title"] == f"In Submit Sales Invoice, validate_credit_limit took {dur(60)} during a doc event"
+	assert "handler" not in finding["title"] + finding["customer_description"]
 
 
 @pytest.mark.parametrize("recorder", [False, True], ids=["plain", "recorder"])

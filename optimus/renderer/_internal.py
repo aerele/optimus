@@ -1045,7 +1045,7 @@ def render(
 		threshold_ms=_large_duration_threshold_ms,
 	)
 	# B.DI2 aggregate frame-truncation across actions so the Hot Frames
-	# banner can show "captured X frames, only top N shown" without making
+	# banner can say how much the stored call trees kept without making
 	# the reader hunt through analyzer_warnings.
 	frame_truncation = _aggregate_frame_truncation(
 		list(actions) + list(actions_framework)
@@ -1374,6 +1374,7 @@ def _action_to_dict(child: Any) -> dict:
 		# the dict so render-time helpers (drill-down walker, etc.) can look
 		# up the call chain without re-reading the child row.
 		"call_tree_json": getattr(child, "call_tree_json", "") or "",
+		"call_tree_overflow_file": getattr(child, "call_tree_overflow_file", "") or "",
 	}
 
 
@@ -1628,7 +1629,7 @@ def _category_for(finding_type: str | None) -> str:
 _ACTION_VERB_FOR_FINDING_TYPE: dict[str, str] = {
 	"N+1 Query": "Eliminate the N+1 query",
 	"Framework N+1": "Eliminate the N+1 query (framework code)",
-	"Hook Bottleneck": "Speed up the doc event handler",
+	"Hook Bottleneck": "Speed up the slow code in this doc event",
 	"Slow Hot Path": "Optimise the hot call path",
 	"Hot Line": "Tune the single hottest line",
 	"Missing Index": "Add a database index",
@@ -1838,16 +1839,17 @@ def _savings_phrase(pct: float) -> str:
 
 
 def _aggregate_frame_truncation(actions: list[dict]) -> dict:
-	"""Sum captured / kept frames across actions whose call-tree was truncated.
+	"""Sum captured / kept frames across actions whose call-tree was cut.
 
 	Returns ``{"captured": int, "kept": int, "actions_affected": int,
-	"keep_limit": int}``; ``actions_affected == 0`` means no truncation
-	occurred (template hides the banner).
+	"full_trees": int, "note": str}``; ``full_trees`` counts the cut actions whose
+	whole tree is in a File, ``note`` is the banner's text, and
+	``actions_affected == 0`` means nothing was cut (template hides the banner).
 	"""
 	captured = 0
 	kept = 0
 	affected = 0
-	keep_limit = 0
+	full_trees = 0
 	for a in actions or []:
 		raw = a.get("call_tree_json") if isinstance(a, dict) else None
 		if not raw:
@@ -1859,20 +1861,36 @@ def _aggregate_frame_truncation(actions: list[dict]) -> dict:
 		if not isinstance(tree, dict) or not tree.get("_truncated"):
 			continue
 		c = int(tree.get("_captured_frames") or 0)
-		k = int(tree.get("_kept_frames") or 0)
 		if c <= 0:
 			continue
 		captured += c
-		kept += k
+		kept += int(tree.get("_kept_frames") or 0)
 		affected += 1
-		if k > keep_limit:
-			keep_limit = k
+		full_trees += bool(a.get("call_tree_overflow_file"))
 	return {
 		"captured": captured,
 		"kept": kept,
 		"actions_affected": affected,
-		"keep_limit": keep_limit,
+		"full_trees": full_trees,
+		"note": _frame_truncation_note(captured, kept, affected, full_trees) if affected else "",
 	}
+
+
+def _frame_truncation_note(captured: int, kept: int, affected: int, full_trees: int) -> str:
+	"""What the stored call trees kept, and which whole trees the session holds."""
+	from frappe import _
+
+	note = _(
+		"The stored call trees of {0} action(s) were too large and were cut to their slowest frames by "
+		"total time: {1} of {2} frames are kept. The hot frames here were counted before the cut."
+	).format(affected, kept, captured)
+	if full_trees == affected:
+		return note + " " + _("Each full tree is attached to the Optimus Session as a file.")
+	if full_trees:
+		return note + " " + _("Full trees attached to the Optimus Session as files: {0} of {1}.").format(
+			full_trees, affected
+		)
+	return note
 
 
 def _compose_tldr(
@@ -2033,8 +2051,8 @@ def _compose_tldr(
 			).format(impact=impact_html, upto=_upto, n=_loop_n, spread=_spread)
 	elif category == "slow_hook":
 		headline = Markup(
-			"<span class=\"hot\">{impact}</span> is spent inside a "
-			"doc event handler, the slowest one in this session. {title}"
+			"<span class=\"hot\">{impact}</span> is spent in a function that "
+			"ran during a doc event, the slowest one in this session. {title}"
 		).format(impact=impact_html, title=title)
 	elif category in ("slow_query", "missing_index", "full_table_scan"):
 		headline = Markup(
