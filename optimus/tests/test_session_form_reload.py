@@ -66,7 +66,7 @@ process.stdout.write(JSON.stringify(out));
 """
 
 ACTIONS = ("stop", "force_stop", "drain")
-KEPT = "This session changed on the server. Your unsaved edits are still on this page. Copy them, then reload the form."
+KEPT = "The form was not reloaded because you have unsaved edits. Copy them, then reload the form to see the latest data."
 
 
 @pytest.fixture(scope="module")
@@ -92,6 +92,18 @@ def test_an_edited_form_is_kept_and_says_so(runs, action):
 	assert edited["alerts"][-1] == KEPT
 	# Nothing may claim the edits or the results were saved: saving now can fail on a stale timestamp.
 	assert not [a for a in edited["alerts"] if "saved." in a]
+
+
+def test_an_edited_form_is_told_nothing_that_the_kept_edits_contradict(runs):
+	# Force Stop with nothing stuck changes nothing, and Stop cannot refresh a form it does not reload.
+	for action in ACTIONS:
+		for alert in runs[f"{action}:dirty"]["alerts"]:
+			assert "changed on the server" not in alert and "will refresh" not in alert
+
+
+def test_stop_promises_the_refresh_only_on_a_clean_form(runs):
+	assert "Line profiling stopped. Analyzing now." in runs["stop:dirty"]["alerts"]
+	assert any("will refresh when ready" in alert for alert in runs["stop:clean"]["alerts"])
 
 
 def test_the_drain_poll_stops_even_when_the_form_is_not_reloaded(runs):

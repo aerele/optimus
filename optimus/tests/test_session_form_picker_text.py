@@ -19,15 +19,24 @@ SOURCE = Path(__file__).parents[1] / "optimus/doctype/optimus_session/optimus_se
 SCRIPT = r"""
 const vm = require("node:vm"), fs = require("node:fs");
 const MAP = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#x60;", "=": "&#x3D;"};
-const out = {dialogs: [], alerts: [], indicators: []};
-let reply = null;
-function Dialog(config) { out.dialogs.push(config); this.show = () => {}; }
+const out = {dialogs: [], alerts: [], indicators: [], hidden: 0, calls: []};
+let reply = null, refused = false;
+function Dialog(config) {
+  out.dialogs.push(config);
+  this.show = () => {};
+  this.hide = () => { out.hidden++; };
+  this.get_primary_btn = () => "primary button";
+  this.$wrapper = {find: () => ({each: () => {}})};
+}
 const ctx = {
   __: (t, a = []) => t.replace(/\{(\d+)\}/g, (_, n) => a[n]),
   frappe: {ui: {form: {on: () => {}}, Dialog}, realtime: {on: () => {}},
     utils: {escape_html: (s) => String(s).replace(/[&<>"'`=]/g, (c) => MAP[c])},
     show_alert: (a) => out.alerts.push(a),
-    call: (c) => c.callback({message: reply})},
+    call: (c) => {
+      out.calls.push({method: c.method, btn: c.btn, hidden_before: out.hidden});
+      if (refused) c.error && c.error({}); else c.callback({message: reply});
+    }},
 };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
@@ -35,6 +44,12 @@ const job = JSON.parse(process.argv[2]);
 const frm = {doc: {session_uuid: "s1"}, dashboard: {add_indicator: (t) => out.indicators.push(t)}};
 if (job.dialog) ctx.show_phase2_dialog(frm, job.dialog);
 if (job.start) { reply = job.start; ctx.start_phase2(frm, [], true); }
+if (job.run) {
+  ctx.show_phase2_dialog(frm, {});
+  reply = job.run.reply;
+  refused = !!job.run.refused;
+  out.dialogs.at(-1).primary_action({freeform: "my_app.api.slow", auto_expand: 1});
+}
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -97,3 +112,17 @@ def test_alert_with_one_expansion_has_no_more_suffix():
 	[alert] = _run({"start": _started([{"original": "app.mod.fn", "chain": [1, 2]}], resolved=2)})["alerts"]
 	assert "started instrumenting 2 functions." in alert["message"]
 	assert alert["message"].endswith("Auto-expanded fn → 2 functions")
+
+
+def test_the_picker_closes_once_the_run_has_started():
+	out = _run({"run": {"reply": _started([])}})
+
+	assert out["calls"] == [
+		{"method": "optimus.api.start_line_profile_pass", "btn": "primary button", "hidden_before": 0}
+	]
+	assert out["hidden"] == 1
+
+
+@pytest.mark.parametrize("job", [{"refused": True}, {"reply": None}], ids=["refused", "empty reply"])
+def test_the_picker_keeps_the_picks_when_the_run_does_not_start(job):
+	assert _run({"run": job})["hidden"] == 0

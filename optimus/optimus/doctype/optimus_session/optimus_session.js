@@ -62,10 +62,11 @@ function optimus_fmt_ms(ms, decimals) {
 	return text + "ms";
 }
 
-// A background completion must not discard edits typed while it was running.
+// A background completion must not discard edits typed while it was running. Some callers cannot
+// tell whether anything changed, so the message does not say it did.
 function _reload_clean_form(frm) {
 	if (frm.is_dirty && frm.is_dirty()) {
-		frappe.show_alert({message: __("This session changed on the server. Your unsaved edits are still on this page. Copy them, then reload the form."), indicator: "orange"});
+		frappe.show_alert({message: __("The form was not reloaded because you have unsaved edits. Copy them, then reload the form to see the latest data."), indicator: "orange"});
 		return;
 	}
 	frm.reload_doc();
@@ -730,9 +731,10 @@ function render_phase2_button(frm) {
 					freeze_message: __("Stopping line profiling..."),
 					callback: function () {
 						frappe.show_alert({
-							message: __(
-								"Line profiling stopped. Analyzing now the report section will refresh when ready."
-							),
+							// Unsaved edits stop the reload, so nothing is promised about the section.
+							message: frm.is_dirty && frm.is_dirty()
+								? __("Line profiling stopped. Analyzing now.")
+								: __("Line profiling stopped. Analyzing now the report section will refresh when ready."),
 							indicator: "blue",
 						});
 						_reload_clean_form(frm);
@@ -1119,17 +1121,18 @@ function show_phase2_dialog(frm, data) {
 			}
 
 			var auto_expand = values.auto_expand !== 0;
-			d.hide();
-			start_phase2(frm, picks, auto_expand);
+			start_phase2(frm, picks, auto_expand, d);
 		},
 	});
 
 	d.show();
 }
 
-function start_phase2(frm, picks, auto_expand) {
+// The picker stays open until the run has started, so a refused start keeps the ticked picks.
+function start_phase2(frm, picks, auto_expand, dialog) {
 	frappe.call({
 		method: "optimus.api.start_line_profile_pass",
+		btn: dialog && dialog.get_primary_btn(),
 		args: {
 			session_uuid: frm.doc.session_uuid,
 			picks: JSON.stringify(picks),
@@ -1137,6 +1140,7 @@ function start_phase2(frm, picks, auto_expand) {
 		},
 		callback: function (r) {
 			if (!r || !r.message) return;
+			if (dialog) dialog.hide();
 			var run_uuid = r.message.run_uuid;
 			var resolved = r.message.resolved_picks || [];
 			var instrumented = resolved.filter(function (p) { return p.eligible; }).length;
