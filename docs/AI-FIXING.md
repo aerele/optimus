@@ -75,7 +75,7 @@ Every value captured from your site (title, callsite, source, SQL, EXPLAIN, hot 
 | `technical_detail.cumulative_ms` | technical_detail_json | ~5 chars | Time in that function. |
 | `technical_detail.action_wall_time_ms` | technical_detail_json | ~5 chars | Action's total wall time. |
 | `technical_detail.normalized_query` | technical_detail_json | 100–2400 chars | **Capped 2400.** Normalized SQL table names, column names, WHERE clause structure preserved; literals replaced by `?` (then redacted again by `optimus.redaction` if they match sensitive column names). |
-| `technical_detail.explain_row` | technical_detail_json | 100–800 chars | `EXPLAIN` output, capped type / rows / key / Extra etc. |
+| `technical_detail.explain_row` | technical_detail_json | 100–800 chars | `EXPLAIN` output, capped. MariaDB: type / rows / key / Extra etc. PostgreSQL: only the structural fields of the plan node (node type, relation, index name, costs, planner rows) and the estimated table size. The expression fields, which print the query's literal values, are dropped. |
 | `technical_detail.validation_note` | technical_detail_json | 0–300 chars | Caveats. |
 | **`technical_detail.example_queries`** | live recording (Redis) | **0–4800 chars** | Up to 2 query examples, each capped at 2400 chars. SQL literals and comments are removed by default, including in previously saved examples. Raw-value consent retains business literals subject to sensitive-column redaction. Malformed or oversized SQL is omitted. |
 
