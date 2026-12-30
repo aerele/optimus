@@ -240,7 +240,7 @@ def analyze(recordings: list, context) -> AnalyzerResult:
 	if skipped_unhashable:
 		context.warnings.append(
 			f"redundant_calls: skipped {skipped_unhashable} sidecar entries "
-			"with unhashable identifiers (likely dict-arg get_doc on unsaved docs)."
+			"with unhashable identifiers."
 		)
 
 	if truncation_seen:
