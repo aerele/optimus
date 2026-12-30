@@ -80,6 +80,34 @@ def test_safe_mode_renders_server_resource_panel():
 	assert "92%" in html  # CPU peak rendered
 
 
+def test_unreadable_queue_depth_renders_as_question_mark_not_zero():
+	from optimus import renderer
+	from optimus.analyzers import infra_pressure
+	from optimus.analyzers.base import AnalyzeContext
+
+	recordings = [
+		{"uuid": "r1", "path": "/a", "infra": {"rq_queue_default": None, "rq_queue_short": 3, "rq_queue_long": 0}},
+		{"uuid": "r2", "path": "/b", "infra": {"rq_queue_default": 0, "rq_queue_short": 0, "rq_queue_long": 0}},
+	]
+	aggregate = infra_pressure.analyze(recordings, AnalyzeContext(session_uuid="s", docname="d")).aggregate
+
+	html = renderer.render(_fake_session_doc(aggregate), recordings=[])
+
+	assert '<td class="num">?/3/0</td>' in html
+	assert '<td class="num">0/0/0</td>' in html
+
+
+def test_timeline_row_without_queue_depths_still_renders():
+	from optimus import renderer
+
+	# The summary gives the section its cards; the row has no rq_* keys at all.
+	v5 = {"infra_summary": {"cpu_peak": 1.0}, "infra_timeline": [{"action_idx": 0, "action_label": "GET /app"}]}
+
+	html = renderer.render(_fake_session_doc(v5), recordings=[])
+
+	assert '<td class="num">?/?/?</td>' in html
+
+
 def test_frontend_panel_renders_partial_vitals():
 	# Regression: production page reported only `cls` (no fcp/lcp/ttfb).
 	# Pre-fix this raised UndefinedError inside the _vital macro and
