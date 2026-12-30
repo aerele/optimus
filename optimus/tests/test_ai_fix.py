@@ -1423,6 +1423,24 @@ class TestBuildFixRequest:
 		assert "ALTER TABLE" not in c
 
 
+	@pytest.mark.parametrize("send_raw", [False, True])
+	def test_a_stored_postgres_plan_is_sent_without_its_literals(self, send_raw):
+		# a finding stored before the plan was cut at capture still holds the expressions
+		row = {"Node Type": "Seq Scan", "Relation Name": "tabContact", "Plan Rows": 50000,
+		       "Filter": "((email_id)::text = 'jane@acme.com'::text)",
+		       "Plans": [{"Node Type": "Index Scan", "Index Cond": "(name = 'CUST-0001'::text)"}]}
+		f = {"finding_type": "Full Table Scan", "title": "x", "technical_detail": {"explain_row": row}}
+		_, messages, _ = ai_fix._build_fix_request(f, threshold_ms=1000.0, context_tokens=200000, send_raw=send_raw)
+		content = messages[0]["content"]
+		assert "'Relation Name': 'tabContact'" in content and "'Plan Rows': 50000" in content
+		assert "jane@acme.com" not in content and "CUST-0001" not in content
+
+	@pytest.mark.parametrize("row", [{"type": "ALL", "Extra": "Using where"}, "type=ALL rows=50000"])
+	def test_a_mariadb_or_text_explain_row_is_sent_unchanged(self, row):
+		f = {"finding_type": "Full Table Scan", "title": "x", "technical_detail": {"explain_row": row}}
+		_, messages, _ = ai_fix._build_fix_request(f, threshold_ms=1000.0, context_tokens=200000)
+		assert str(row) in messages[0]["content"]
+
 	def test_small_window_drops_optional_parts_before_the_source(self):
 		f = TestBuildMessages()._finding()
 		f["technical_detail"]["example_queries"] = ["SELECT " + "x, " * 700 + "1"] * 2
