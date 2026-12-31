@@ -11,8 +11,9 @@ session so the analyze pipeline can find every recording in a flow.
 
 Activation uses ``frappe.recorder.record(force=True)`` (via ``capture.record_forced``) rather than
 ``frappe.recorder.start()`` (which would record every request from every
-user). Frappe's own ``after_request`` runs before ours, so the recording is
-already dumped to Redis by the time we register its UUID.
+user). A job's recording is dumped to Redis before ``after_job`` registers its
+UUID. A web request's is dumped only after the response is sent, so after
+``after_request`` has registered it.
 """
 
 import time
@@ -321,11 +322,11 @@ def before_request(*args, **kwargs):
 
 
 def after_request(*args, **kwargs):
-	"""Register the dumped recording UUID with the active profiler session.
+	"""Register the recording UUID with the active profiler session.
 
-	Runs after `frappe.recorder.dump()` (which writes the recording into
-	`RECORDER_REQUEST_HASH`). We just need to remember which session this
-	recording belongs to.
+	Runs before `frappe.recorder.dump()`, which writes the recording into
+	`RECORDER_REQUEST_HASH` after the response is sent. We just need to remember
+	which session this recording belongs to.
 	"""
 	try:
 		session_uuid = getattr(frappe.local, "optimus_session_id", None)

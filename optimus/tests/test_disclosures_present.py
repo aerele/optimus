@@ -143,3 +143,21 @@ def test_slow_query_cap_banner_when_more_than_max_findings():
 	assert "additional quer" in html, "suppressed-count banner missing"
 	# exact suppressed count (7 - 5), in the bold value just before the label
 	assert re.search(r"<strong>2</strong>\s*additional queries", html)
+
+
+def test_missing_data_notes_are_shown_and_escaped():
+	"""A warning about missing data is shown at the top; the other stored warnings are not."""
+	doc = _fake_doc(analyzer_warnings=(
+		"Missing data: 1 of 2 <img src=x> could not be read\nAnalyzer nothing_here failed"
+	))
+	html = renderer.render(doc, recordings=[])
+	assert "Some data is missing from this report" in html
+	assert "1 of 2 &lt;img src=x&gt; could not be read" in html
+	assert "<img src=x>" not in html
+	assert "Missing data: " not in html
+	assert "nothing_here" not in html
+
+
+def test_no_missing_data_box_without_a_missing_data_warning():
+	html = renderer.render(_fake_doc(analyzer_warnings="Analyzer nothing_here failed"), recordings=[])
+	assert "Some data is missing from this report" not in html

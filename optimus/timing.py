@@ -45,5 +45,8 @@ MAX_BG_JOB_WAIT_SECONDS = 300
 # Ceiling on how long analyze yields to another session's heavy phase.
 SINGLEFLIGHT_MAX_WAIT_SECONDS = 600
 
+# How long analyze waits for a registered recording that Frappe has not saved yet.
+RECORDING_DUMP_WAIT_SECONDS = 5
+
 # Cumulative wall-clock budget of the analyzer pipeline.
 ANALYZE_TOTAL_BUDGET_SECONDS = 20 * 60
