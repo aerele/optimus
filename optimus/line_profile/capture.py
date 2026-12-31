@@ -754,6 +754,11 @@ def start_line_profile_pass(
 	return list(prepared.resolved)
 
 
+def _stored_forms(run_uuid: str) -> list[bytes]:
+	"""The bytes Redis may hold for this run: Frappe 15 uses pickle's default protocol, 16 protocol 5."""
+	return [pickle.dumps(run_uuid, protocol=protocol) for protocol in (4, 5)]
+
+
 def stop_line_profile_pass(run_uuid: str, user: str) -> bool:
 	"""Clear only the expected generation, including Frappe 15/16 byte formats.
 
@@ -769,8 +774,7 @@ def stop_line_profile_pass(run_uuid: str, user: str) -> bool:
 	if not isinstance(run_uuid, str) or not run_uuid or not isinstance(user, str) or not user:
 		return False
 	key = frappe.cache.make_key(_redis_keys.lp_active(user))
-	# Frappe 15 uses pickle's default protocol, 16 explicitly uses protocol 5.
-	expected = {pickle.dumps(run_uuid, protocol=protocol) for protocol in (4, 5)}
+	expected = _stored_forms(run_uuid)
 	guard = _InterruptGuard(base=True)
 	cleared = settled = False
 	try:
@@ -808,6 +812,20 @@ def renew_active(user: str) -> None:
 	from optimus.session import expire_key
 
 	expire_key(_redis_keys.lp_active(user), SESSION_TTL_SECONDS)
+
+
+# One step in Redis: a Stop or a newer run cannot slip in between the comparison and the EXPIRE.
+_RENEW_OWN_RUN = """
+local active = redis.call('GET', KEYS[1])
+if active == ARGV[2] or active == ARGV[3] then return redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return 0
+"""
+
+
+def renew_own_run(run_uuid: str, user: str) -> None:
+	"""Restart the idle timer as a traced request or job ends, only while its own run is still active."""
+	key = frappe.cache.make_key(_redis_keys.lp_active(user))
+	frappe.cache.eval(_RENEW_OWN_RUN, 1, key, SESSION_TTL_SECONDS, *_stored_forms(run_uuid))
 
 
 def is_active(user: str, *, fresh: bool = False) -> str | None:

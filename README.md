@@ -442,6 +442,8 @@ Background jobs spawned by the recording user's actions are automatically captur
 | Call tree size per action before file overflow | 200 KB | (overflows to private File attachment) |
 | Call tree hard-truncate ceiling | 16 MB | (last-resort sanity guard) |
 
+A line profiling run has the same idle timer. It restarts when a traced request or background job starts and when it ends. One request or job that runs longer than 10 minutes, with nothing else traced meanwhile, still ends the run.
+
 If a session hits the recordings cap, the analyze report shows a warning under `analyzer_warnings`. Subsequent recordings are silently dropped until the customer restarts.
 
 ### Memory cleanup

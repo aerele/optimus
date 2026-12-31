@@ -105,6 +105,7 @@ def before_request_line_profile(*args, **kwargs) -> None:
 		profiler.enable_by_count()
 		frappe.local._lp_profiler = profiler
 		frappe.local._lp_run_uuid = run_uuid
+		frappe.local._lp_run_user = user
 		# Arm the overhead watchdog: if this request runs past the budget,
 		# tracing is disengaged so the flow completes (observe, don't spoil).
 		frappe.local._lp_watchdog = capture.start_overhead_watchdog(
@@ -138,6 +139,7 @@ def after_request_line_profile(*args, **kwargs) -> None:
 	failure = _finish_capture(profiler, run_uuid)
 	if failure is not None:
 		_log_capture_failure("line profiling after_request failed", failure)
+	_renew_own_run(run_uuid)
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +208,7 @@ def before_job_line_profile(method=None, kwargs=None, **rest) -> None:
 		profiler.enable_by_count()
 		frappe.local._lp_profiler = profiler
 		frappe.local._lp_run_uuid = run_uuid
+		frappe.local._lp_run_user = user
 		frappe.local._lp_watchdog = capture.start_overhead_watchdog(
 			run_uuid, _overhead_budget_seconds()
 		)
@@ -236,12 +239,26 @@ def after_job_line_profile(method=None, kwargs=None, result=None, **rest) -> Non
 	failure = _finish_capture(profiler, run_uuid)
 	if failure is not None:
 		_log_capture_failure("line profiling after_job failed", failure)
+	_renew_own_run(run_uuid)
 
 
 def _renew_active(user):
 	"""Renew outside the start path: a Redis error must not read as a failed start."""
 	try:
 		capture.renew_active(user)
+	except Exception as exc:
+		capture._raise_if_interrupt(exc)
+		_log_capture_failure("line profiling active key renewal failed", exc)
+
+
+def _renew_own_run(run_uuid):
+	"""The idle timer counts from the end of the traced work. The run's owner is the user it started
+	with: the code may have switched user since."""
+	user = getattr(frappe.local, "_lp_run_user", None)
+	if not run_uuid or not user:
+		return
+	try:
+		capture.renew_own_run(run_uuid, user)
 	except Exception as exc:
 		capture._raise_if_interrupt(exc)
 		_log_capture_failure("line profiling active key renewal failed", exc)
