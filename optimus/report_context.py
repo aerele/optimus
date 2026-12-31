@@ -193,7 +193,9 @@ def _build_kpis(session_doc, ctx) -> list[dict]:
 		sev_parts.append(f"{medium} medium")
 	if low:
 		sev_parts.append(f"{low} low")
-	findings_sub = " · ".join(sev_parts) if sev_parts else "none detected"
+	# "none detected" reads as a clean bill; with data missing it speaks only for what is there.
+	none_found = "none in the recorded data" if ctx.get("missing_data_notes") else "none detected"
+	findings_sub = " · ".join(sev_parts) if sev_parts else none_found
 
 	server_ms = total_ms - total_query_ms
 	# Markup-aware concat fmt_ms returns Markup for ≥1s values
@@ -245,7 +247,7 @@ def _build_kpis(session_doc, ctx) -> list[dict]:
 			"label": "Issues found",
 			"value": str(total_findings),
 			"unit": "",
-			"sub": findings_sub if total_findings else "none detected",
+			"sub": findings_sub if total_findings else none_found,
 			"caveat": None,
 			"is_danger": high > 0,
 		},

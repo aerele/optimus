@@ -170,8 +170,8 @@ class PostgresDialect(Dialect):
 		try:
 			# Recorded SQL passes the single-statement gate; rollback is extra protection.
 			rows = self._safe_sql(f"EXPLAIN (FORMAT JSON) {query}", rollback_on_success=True)
-		except Exception:
-			return NormalizedPlan(ok=False, tables=[], raw=None)
+		except Exception as exc:
+			return NormalizedPlan(ok=False, tables=[], raw=None, error=type(exc).__name__)
 		try:
 			cell = rows[0][0] if rows and rows[0] else None
 			plan_json = json.loads(cell) if isinstance(cell, (str, bytes)) else cell
