@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.263] - 2026-12-31
+
+### Fixed
+
+- An analysis that waits for background jobs or for another analysis no longer blocks a worker that serves `long` before `default` and `short`. The waiting jobs run first and are included in the report.
+
+---
+
 ## [0.12.199] - 2026-12-30
 
 ### Fixed

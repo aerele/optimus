@@ -21,6 +21,7 @@ import time
 from collections import Counter, OrderedDict
 from dataclasses import asdict
 from datetime import datetime, timezone
+from uuid import uuid4
 
 import frappe
 import sqlparse
@@ -392,6 +393,81 @@ def _release_singleflight(session_uuid: str) -> None:
 	safe_call.best_effort(_release, None)
 
 
+# Analysis jobs start on this queue; the heavy phase runs elsewhere only when it is full.
+_RUN_QUEUE = "long"
+# How often a pausing analysis looks for other queued work.
+_YIELD_POLL_SECONDS = 0.5
+# In the RQ id of every requeued analysis, so waiting analyses do not cut each other's pause short.
+_WAITING_JOB_ID = "optimus-analyze-waiting-"
+
+
+def _worker_queues() -> list[str]:
+	"""Queues the current job's worker serves, first served first."""
+	from frappe.utils.background_jobs import generate_qname
+	from rq import Worker, get_current_job
+	from rq.utils import as_text
+
+	job = get_current_job()
+	names = as_text(job.connection.hget(f"{Worker.redis_worker_namespace_prefix}{job.worker_name}", "queues"))
+	return [name.removeprefix(generate_qname("")) for name in names.split(",")]
+
+
+def _queued_job_ids(queue: str) -> list[str]:
+	from frappe.utils.background_jobs import generate_qname
+	from rq import Queue, get_current_job
+
+	return Queue(generate_qname(queue), connection=get_current_job().connection).get_job_ids()
+
+
+def _queue_behind_other_work(*, count_waiting: bool = False) -> str | None:
+	"""Where a requeued analysis goes to let this worker's other queued jobs run first.
+
+	RQ empties a worker's queues in the worker's own order. On a ``long,default,short`` worker,
+	bench's multi-queue production order, a job put back on ``long`` is taken again before any ``default``
+	or ``short`` job, so it must go to the end of the last queue that has work. None when no
+	job is queued, or the worker cannot be read. Waiting analyses count only with ``count_waiting``."""
+
+	def find():
+		order = _worker_queues()
+		for queue in reversed(order):
+			if any(count_waiting or _WAITING_JOB_ID not in job_id for job_id in _queued_job_ids(queue)):
+				return queue if order.index(queue) > order.index(_RUN_QUEUE) else _RUN_QUEUE
+		return None
+
+	return safe_call.best_effort(find, None)
+
+
+def _pause_until_other_work(seconds: float, deadline: float) -> str | None:
+	"""Hold the worker only while nothing else is queued for it, at most ``seconds``. Returns
+	the queue for ``_requeue``."""
+	remaining = min(seconds, max(0.0, deadline - time.time()))
+	queue = _queue_behind_other_work()
+	while queue is None and remaining > 0:
+		step = min(_YIELD_POLL_SECONDS, remaining)
+		time.sleep(step)
+		remaining -= step
+		queue = _queue_behind_other_work()
+	# After a full pause, let an analysis that is parked on another queue have its turn.
+	return queue or _queue_behind_other_work(count_waiting=True)
+
+
+def _requeue(queue: str | None, **kwargs) -> None:
+	queue = queue or _RUN_QUEUE
+	method = "optimus.analyze.run" if queue == _RUN_QUEUE else "optimus.analyze.return_to_run_queue"
+	frappe.enqueue(method, queue=queue, job_id=f"{_WAITING_JOB_ID}{uuid4().hex}", **kwargs)
+
+
+def return_to_run_queue(**kwargs) -> None:
+	"""Background-job entry point of an analysis parked on another queue: the jobs ahead of it
+	have started, so go back to ``long``. A worker for short jobs may have taken this one, and
+	the analysis must not hold it. Runs in place when ``long`` refuses the job."""
+	try:
+		_requeue(_RUN_QUEUE, **kwargs)
+	except Exception:
+		frappe.log_error(title="optimus parked analyze re-enqueue")
+		run(**kwargs)
+
+
 def _acquire_singleflight(session_uuid: str, docname: str, deadline) -> bool:
 	"""Global single-flight gate for the heavy (memory-hungry) analyze phase, so
 	two sessions can't analyze at once and roughly double peak RAM.
@@ -447,14 +523,9 @@ def _acquire_singleflight(session_uuid: str, docname: str, deadline) -> bool:
 	except Exception:
 		pass
 	_publish_progress(3, "Waiting for another analysis to finish…", session_uuid)
-	time.sleep(min(_SINGLEFLIGHT_THROTTLE_SECONDS, max(0.0, deadline - time.time())))
+	queue = _pause_until_other_work(_SINGLEFLIGHT_THROTTLE_SECONDS, deadline)
 	try:
-		frappe.enqueue(
-			"optimus.analyze.run",
-			queue="long",
-			session_uuid=session_uuid,
-			_singleflight_deadline=deadline,
-		)
+		_requeue(queue, session_uuid=session_uuid, _singleflight_deadline=deadline)
 	except Exception:
 		frappe.log_error(title="optimus single-flight re-enqueue")
 		return True  # couldn't re-enqueue just proceed
@@ -710,18 +781,13 @@ def _bg_wait_for_pending_jobs(session_uuid: str, docname: str, deadline):
 
 	# Throttle, then re-enqueue ourselves so the worker can run the pending
 	# job(s) meanwhile.
-	time.sleep(min(_BG_WAIT_THROTTLE_SECONDS, max(0.0, deadline - time.time())))
+	queue = _pause_until_other_work(_BG_WAIT_THROTTLE_SECONDS, deadline)
 	if time.time() >= deadline:
 		_finalize_pending_statuses(session_uuid, still_running)
 		return sum(1 for jid in still_running if _job_in_flight(session_uuid, jid))
 
 	try:
-		frappe.enqueue(
-			"optimus.analyze.run",
-			queue="long",
-			session_uuid=session_uuid,
-			_bg_wait_until=deadline,
-		)
+		_requeue(queue, session_uuid=session_uuid, _bg_wait_until=deadline)
 	except Exception:
 		frappe.log_error(title="optimus bg-job wait re-enqueue")
 		return 0  # couldn't re-enqueue just proceed
