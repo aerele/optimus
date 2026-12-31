@@ -697,9 +697,12 @@ def _bg_wait_for_pending_jobs(session_uuid: str, docname: str, deadline):
 	# "Analyzing" here; the real "Analyzing" is set below once the jobs finish
 	# and we start gathering recordings. The janitor's stale-stopping sweep
 	# self-heals this status too, so a stranded drain can't get stuck.
+	# An Analyzing row stays as it is: a second delivery that moved it back would make the
+	# first one's report outdated for good, and fail the session.
 	try:
 		frappe.db.set_value(
-			"Optimus Session", {"name": docname, "status": ["in", list(_ANALYZE_PENDING)]}, "status", "Capturing Background Jobs"
+			"Optimus Session", {"name": docname, "status": ["in", ["Stopping", "Capturing Background Jobs"]]},
+			"status", "Capturing Background Jobs"
 		)
 		safe_commit()
 	except Exception:
@@ -3739,11 +3742,24 @@ def _finalize_with_empty_session(docname: str) -> None:
 	safe_commit()
 
 
-def _render_and_attach_reports(docname: str, recordings: list[dict]) -> bool:
-	"""Atomically replace the private HTML report, preserving the old file on failure."""
-	from optimus.report_refresh import render_report
+_RENDER_ATTEMPTS = 3
 
-	return bool(render_report(docname, recordings, required_status="Analyzing")["regenerated"])
+
+def _render_and_attach_reports(docname: str, recordings: list[dict]) -> bool:
+	"""Atomically replace the private HTML report, preserving the old file on failure.
+
+	A title or notes save, or a second delivery of this job, changes the session while it
+	renders. While it is still Analyzing, it is rendered again from the current row."""
+	from optimus.report_refresh import StaleReport, render_report
+
+	for attempt in range(1, _RENDER_ATTEMPTS + 1):
+		try:
+			return bool(render_report(docname, recordings, required_status="Analyzing")["regenerated"])
+		except StaleReport:
+			current = frappe.db.get_value("Optimus Session", docname, ["status", "session_uuid"], as_dict=True) or {}
+			if attempt == _RENDER_ATTEMPTS or current.get("status") != "Analyzing":
+				raise
+		_touch_singleflight(current.get("session_uuid"))  # one render can use much of the flag's TTL
 
 
 def _save_report_file(*, docname: str, filename: str, attached_to_field: str, content) -> str | None:

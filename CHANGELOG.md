@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.236] - 2026-12-31
+
+### Fixed
+
+- Saving the title or notes of a session while its report was being made, or a second analysis of the same session, no longer fails the analysis. The report is made again with the current data.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
