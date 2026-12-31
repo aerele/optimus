@@ -262,6 +262,28 @@ def test_recordings_without_infra_are_ignored():
     assert len(result.aggregate["infra_timeline"]) == 1
 
 
+def test_unreadable_queue_depth_stays_unknown():
+    """``infra_capture`` stores None when a queue could not be read; that is not an empty queue."""
+    from optimus.analyzers import infra_pressure
+
+    recordings = [{"uuid": "r1", "infra": _synth_infra(rq_queue_default=None, rq_queue_short=3)}]
+    result = infra_pressure.analyze(recordings, _empty_context())
+
+    row = result.aggregate["infra_timeline"][0]
+    assert (row["rq_default"], row["rq_short"], row["rq_long"]) == (None, 3, 0)
+    assert result.aggregate["infra_summary"]["rq_peak_depth"] == {"default": None, "short": 3, "long": 0}
+
+
+def test_queue_backlog_is_found_when_other_queues_are_unknown():
+    from optimus.analyzers import infra_pressure
+
+    infra = _synth_infra(rq_queue_default=90, rq_queue_short=None, rq_queue_long=None)
+    result = infra_pressure.analyze([{"uuid": "r1", "infra": infra}], _empty_context())
+
+    backlog = [f for f in result.findings if f["finding_type"] == "Background Queue Backlog"]
+    assert len(backlog) == 1
+    assert backlog[0]["severity"] == "Medium" and "peaked at 90" in backlog[0]["title"]
+
 
 # ---------------------------------------------------------------------------
 # v0.5.2: infra_timeline action labels from context.actions

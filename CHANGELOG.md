@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.241] - 2026-12-31
+
+### Fixed
+
+- When the length of a background queue could not be read, the report now shows ? and not 0.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

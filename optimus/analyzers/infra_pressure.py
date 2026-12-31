@@ -80,7 +80,7 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
     load_values = []
     rss_values = []
     swap_values = []
-    rq_peaks = {"default": 0, "short": 0, "long": 0}
+    rq_peaks = {"default": None, "short": None, "long": None}  # None: never read
 
     cpu_breaches = []
     cpu_critical = False
@@ -111,9 +111,9 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
         dbc = _num(infra.get("db_threads_connected"))
         dbr = _num(infra.get("db_threads_running"))
         db_max = _num(infra.get("db_max_connections"))
-        rq_def = _num(infra.get("rq_queue_default")) or 0
-        rq_short = _num(infra.get("rq_queue_short")) or 0
-        rq_long = _num(infra.get("rq_queue_long")) or 0
+        rq_def = _num(infra.get("rq_queue_default"))
+        rq_short = _num(infra.get("rq_queue_short"))
+        rq_long = _num(infra.get("rq_queue_long"))
 
         timeline.append({
             "action_idx": idx,
@@ -165,7 +165,9 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
 
         # RQ backlog: any queue above the warning threshold this action.
         for qname, val in (("default", rq_def), ("short", rq_short), ("long", rq_long)):
-            if val > rq_peaks[qname]:
+            if val is None:
+                continue
+            if rq_peaks[qname] is None or val > rq_peaks[qname]:
                 rq_peaks[qname] = val
             if val > rq_warn and idx not in rq_backlog_breaches:
                 rq_backlog_breaches.append(idx)
@@ -293,7 +295,7 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
 
     # ---- Background Queue Backlog ----------------------------------------
     if rq_backlog_breaches:
-        max_peak = max(rq_peaks.values())
+        max_peak = max(peak for peak in rq_peaks.values() if peak is not None)
         severity = "Medium" if max_peak > 50 else "Low"
         findings.append({
             "finding_type": "Background Queue Backlog",

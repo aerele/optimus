@@ -3382,7 +3382,7 @@
           <td class="num">{{ ((row.rss or 0) / 1000000) | round(0) | int }}MB</td>
           <td class="num">{{ "%.2f" | format(row.load_1min or 0) }}</td>
           <td class="num">{{ (row.db_threads_running or 0) | int }}/{{ (row.db_threads_connected or 0) | int }}</td>
-          <td class="num">{{ (row.rq_default or 0) | int }}/{{ (row.rq_short or 0) | int }}/{{ (row.rq_long or 0) | int }}</td>
+          <td class="num">{% for depth in (row.get("rq_default"), row.get("rq_short"), row.get("rq_long")) %}{{ "?" if depth is none else (depth | int) }}{{ "/" if not loop.last }}{% endfor %}</td>
         </tr>
         {% endfor %}
       </tbody>
