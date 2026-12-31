@@ -120,8 +120,8 @@ def _recheck_phase1_rows(parent) -> None:
 
 
 def _run_time(child):
-	# A run still being saved has no ended_at yet; its start time keeps it the newest.
-	stamp = child.ended_at or getattr(child, "started_at", None)
+	# By start: a retried analysis ends late but still holds what was recorded back then.
+	stamp = getattr(child, "started_at", None) or child.ended_at
 	return (stamp is not None, stamp or 0)
 
 
