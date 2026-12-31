@@ -3788,7 +3788,7 @@ def _persist_recordings_file(docname: str, session_uuid: str, recording_uuids: l
 	Trees and argument sidecars remain transient Redis input for the first
 	analysis. Neither opaque artifact is copied into persisted snapshots.
 	"""
-	from optimus import recording_bundle
+	from optimus import artifacts, recording_bundle
 	from optimus.ai_fix import _InterruptGuard, log_ai_failure
 
 	guard = _InterruptGuard(base=True)
@@ -3845,6 +3845,7 @@ def _persist_recordings_file(docname: str, session_uuid: str, recording_uuids: l
 				if existing is not None and recording_bundle.encode(existing) == payload:
 					safe_commit()
 					return
+			replaced = artifacts.artifact_name(docname, "recordings_file", previous)
 			url = _save_report_file(
 				docname=docname,
 				filename=f"optimus_recordings_{session_uuid}.json.gz",
@@ -3856,6 +3857,7 @@ def _persist_recordings_file(docname: str, session_uuid: str, recording_uuids: l
 			frappe.db.set_value("Optimus Session", docname, "recordings_file", url)
 			# File row and parent binding must be durable before Redis cleanup.
 			safe_commit()
+			artifacts.remove_replaced(docname, {"recordings_file": replaced})
 	except Exception:
 		failed = True
 	if guard.pending():

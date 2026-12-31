@@ -653,7 +653,8 @@ new results; the server may reject an old form's save after background changes.
 Report HTML is built outside SQL locks. The new private File, report reference,
 PDF-reference invalidation and pending-render flags commit together after a
 current session/worker check. The previous attachment survives a failed or
-stale replacement. Old File records remain for normal retention. A pending
+stale replacement. The replaced report and PDF files are deleted after that
+commit; a file that cannot be deleted stays until its session is deleted. A pending
 report can be repaired with Regenerate Reports, without repeating AI calls.
 Retry Analyze atomically fences optional workers before resetting a Failed
 session to Stopping; late AI usage can still be accounted without saving a

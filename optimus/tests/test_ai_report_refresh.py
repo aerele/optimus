@@ -45,6 +45,7 @@ def report(journal, monkeypatch):
 	fake = SimpleNamespace(db=journal.db, get_doc=get_doc, local=SimpleNamespace(request="fake-request"))
 	monkeypatch.setattr(mod, "frappe", fake)
 	monkeypatch.setattr(mod.ai_jobs, "frappe", fake)
+	monkeypatch.setattr(import_module("optimus.artifacts"), "frappe", fake)
 	def transaction(fn):
 		with journal.db.transaction():
 			return fn()
