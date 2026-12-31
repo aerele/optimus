@@ -350,6 +350,39 @@ def recording_count(session_uuid: str) -> int:
 	return len(get_recordings(session_uuid))
 
 
+# ----- web requests that have not ended ------------------------------------
+
+
+def begin_request(session_uuid: str, recording_uuid: str) -> None:
+	"""Note a recorded web request that has started. Best-effort."""
+	try:
+		frappe.cache.sadd(_redis_keys.session_in_flight(session_uuid), recording_uuid)
+		_bound_ttl(_redis_keys.session_in_flight(session_uuid))
+	except Exception:
+		pass
+
+
+def end_request(session_uuid: str, recording_uuid: str) -> None:
+	try:
+		frappe.cache.srem(_redis_keys.session_in_flight(session_uuid), recording_uuid)
+	except Exception:
+		pass
+
+
+def open_requests(session_uuid: str) -> set[str]:
+	"""Recording uuids of the web requests that have not ended."""
+	members = frappe.cache.smembers(_redis_keys.session_in_flight(session_uuid)) or set()
+	return {m.decode() if isinstance(m, bytes) else m for m in members}
+
+
+def state_gone(session_uuid: str) -> bool:
+	"""True only when Redis answers and holds no metadata: the session was analyzed and cleaned up."""
+	try:
+		return frappe.cache.get(frappe.cache.make_key(_meta_key(session_uuid))) is None  # nosemgrep: frappe-cache-breaks-multitenancy -- the key is built with make_key
+	except Exception:
+		return False
+
+
 # ----- background jobs the flow enqueued (v0.6.0) --------------------------
 # When a profiled flow calls frappe.enqueue, the __init__.py monkey-patch
 # registers the returned RQ job id here. analyze.run waits (capped) for these
@@ -682,6 +715,7 @@ def delete_session_state(session_uuid: str) -> None:
 	# v0.7.x: per-job metadata hash (terminal statuses) persisted to the
 	# Optimus Background Job child table by analyze before this runs.
 	frappe.cache.delete_value(_jobs_key(session_uuid))
+	frappe.cache.delete_value(_redis_keys.session_in_flight(session_uuid))
 	# v0.5.0: clean up the frontend metrics Redis lists written by
 	# api.submit_frontend_metrics. Pre-v0.5.1 used a single JSON dict
 	# at profiler:frontend:<uuid> (deleted below for forward compat with

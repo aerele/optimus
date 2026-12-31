@@ -45,6 +45,9 @@ class _Store:
 		self.cap_hit = cap_hit
 		self.job_recordings = []
 
+	def state_gone(self, *a):
+		return False
+
 	def register_recording(self, *a, **kw):
 		return not self.cap_hit
 

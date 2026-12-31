@@ -273,6 +273,7 @@ def before_request(*args, **kwargs):
 		# overwrite frappe.local._recorder and orphan the first one's
 		# SQL patch, corrupting both recordings.
 		if _has_live_recorder():
+			_track_open_request(session_uuid)
 			return
 
 		# Force-activate the existing recorder for THIS request only.
@@ -282,6 +283,7 @@ def before_request(*args, **kwargs):
 		# (frappe.recorder is imported at module top see comment there.)
 		_capture.record_forced()
 		frappe.local.optimus_owns_recorder = True
+		_track_open_request(session_uuid)
 
 		# v0.5.1: snapshot infra metrics FIRST, BEFORE pyinstrument starts.
 		# Pre-v0.5.1 the order was reversed: _start_pyi_session was called
@@ -320,12 +322,25 @@ def before_request(*args, **kwargs):
 		safe_call.log_hook_error("optimus before_request")
 
 
-def after_request(*args, **kwargs):
-	"""Register the dumped recording UUID with the active profiler session.
+def _track_open_request(session_uuid):
+	"""List this request as open until Frappe has saved its recording, so analyze can wait for it.
 
-	Runs after `frappe.recorder.dump()` (which writes the recording into
-	`RECORDER_REQUEST_HASH`). We just need to remember which session this
-	recording belongs to.
+	Frappe saves it once the response is sent, then runs the callbacks added here, also when
+	another app's after hook failed."""
+	recording_uuid = getattr(getattr(frappe.local, "_recorder", None), "uuid", None)
+	callbacks = getattr(getattr(frappe.local, "request", None), "after_response", None)
+	if not recording_uuid or callbacks is None:
+		return  # nothing would take it off the list
+	session.begin_request(session_uuid, recording_uuid)
+	callbacks.add(lambda: session.end_request(session_uuid, recording_uuid))
+
+
+def after_request(*args, **kwargs):
+	"""Register the recording UUID with the active profiler session.
+
+	Runs before `frappe.recorder.dump()`, which writes the recording into
+	`RECORDER_REQUEST_HASH` after the response is sent. We just need to remember
+	which session this recording belongs to.
 	"""
 	try:
 		session_uuid = getattr(frappe.local, "optimus_session_id", None)
@@ -338,6 +353,12 @@ def after_request(*args, **kwargs):
 
 		recording_uuid = getattr(recorder, "uuid", None)
 		if not recording_uuid:
+			return
+
+		if session.state_gone(session_uuid):
+			# Stop was clicked while this request ran and the report is done: nothing would
+			# read the recording, and nothing would delete it.
+			_discard_dropped_recording(recorder, purge_stored=False)
 			return
 
 		# Pass the current user so register_recording can refresh the
