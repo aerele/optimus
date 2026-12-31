@@ -199,6 +199,12 @@ def lp_budget_hit(run_uuid: str) -> str:
 	return f"profiler:lp:budget_hit:{run_uuid}"
 
 
+def lp_overlapped(run_uuid: str) -> str:
+	"""Counter of requests and jobs left untraced because another one in their process was being
+	traced. Raw integer (``INCR``). TTL: ``capture.DATA_TTL_SECONDS``; ``cleanup_run`` deletes it."""
+	return f"profiler:lp:{run_uuid}:overlapped"
+
+
 def lp_sample_state(run_uuid: str) -> str:
 	"""Raw byte counter for bounded sample appends; -1 means incomplete input."""
 	return f"profiler:lp:{run_uuid}:sample_state"
@@ -305,6 +311,7 @@ KEY_PATTERNS: tuple[str, ...] = (
 	"profiler:lp:<run_uuid>:source",
 	"profiler:lp:<run_uuid>:samples",
 	"profiler:lp:budget_hit:<run_uuid>",
+	"profiler:lp:<run_uuid>:overlapped",
 	"profiler:onboarding_seen:<user>",
 	"profiler:explain:<cache_key>",
 	"optimus:analyze:inflight",

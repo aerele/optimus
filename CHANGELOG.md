@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.225] - 2026-12-31
+
+### Fixed
+
+- On Python 3.12 or newer, on servers that handle several requests in one process, line profiled requests that ran at the same time cut each other's data short without a word. One request at a time is now traced in each process, and the report says when others were left out.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

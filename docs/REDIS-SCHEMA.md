@@ -92,6 +92,7 @@ when you add a new key; the audit test asserts this table matches
 | `profiler:lp:<run_uuid>:source` | hash | Frappe pickle | none (cleanup_run deletes) | Dotted paths → `[{lineno, content}]`. |
 | `profiler:lp:<run_uuid>:samples` | list | Frappe pickle | none (cleanup_run deletes) | Per-line wall_ms samples. |
 | `profiler:lp:budget_hit:<run_uuid>` | string ("1") | raw | 3600s | Sample-budget exceeded flag. |
+| `profiler:lp:<run_uuid>:overlapped` | integer | raw (`INCR`) | `DATA_TTL_SECONDS` (`line_profile/capture.py`), until `cleanup_run` | Requests and jobs left untraced because another one in the same process was being traced. |
 
 ### 2.5 Cross-session / app-level
 

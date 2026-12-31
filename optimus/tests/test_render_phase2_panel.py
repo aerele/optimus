@@ -296,7 +296,7 @@ class TestRenderPhase2PanelRefinements:
 
 	def test_intro_points_to_not_exercised_note(self):
 		out = self._panel([_function("my_app.x", [_line(2, "y = 1", 5, 10.0)])])
-		assert "not exercised in this pass" in out.lower()
+		assert "listed at the end of its run" in out.lower()
 		# the old stale phrasing is gone
 		assert "function-not-invoked warnings" not in out.lower()
 

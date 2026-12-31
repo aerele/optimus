@@ -15,6 +15,8 @@ _TITLE_MAX = 140
 _ROW_FIELDS = ("finding_type", "severity", "estimated_impact_ms", "technical_detail_json")
 # Start of the warning a time-budgeted (partial) run carries.
 BUDGET_WARNING_PREFIX = "Line profiling was time-budgeted"
+# Start of any other warning that says some line data of the run is missing.
+PARTIAL_WARNING_PREFIX = "Partial line data:"
 
 
 def merge_phase2_findings(parent, result) -> None:
@@ -102,7 +104,7 @@ def _recheck_phase1_rows(parent) -> None:
 				_log("warning", f"optimus phase2 recheck: unreadable results for run {child.run_uuid}")
 			continue
 		runs.append((child.run_uuid, results))
-		if BUDGET_WARNING_PREFIX in (child.warnings_json or ""):
+		if any(prefix in (child.warnings_json or "") for prefix in (BUDGET_WARNING_PREFIX, PARTIAL_WARNING_PREFIX)):
 			truncated.add(child.run_uuid)
 	index = build_function_index(runs)
 	rows = list(parent.findings or [])

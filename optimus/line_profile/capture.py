@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from functools import wraps
 
 from optimus import redis_keys as _redis_keys
+from optimus import safe_call
 from optimus.line_profile import diff
 from optimus.timing import SESSION_TTL_SECONDS
 
@@ -880,6 +881,49 @@ def _get_or_resolve_picks(run_uuid: str) -> list:
 # global, so that path self-corrects on the next request.
 _active_profiler_lock = threading.Lock()
 _active_profiler_count = 0
+_tracing_thread = None
+
+
+def claim_tracing() -> bool:
+	"""Whether this thread may trace lines now.
+
+	Python 3.12 and newer have one set of line callbacks for the whole process, so a second
+	line_profiler cuts the first one short. Older versions trace per thread. A thread runs one
+	request at a time, so a claim of this thread, or of a dead one, is a leftover.
+	"""
+	global _tracing_thread
+	if getattr(sys, "monitoring", None) is None:
+		return True
+	me = threading.current_thread()
+	with _active_profiler_lock:
+		# is_alive raises for a gevent greenlet that has ended.
+		if _tracing_thread not in (None, me) and safe_call.best_effort(_tracing_thread.is_alive, False):
+			return False
+		_tracing_thread = me
+		return True
+
+
+def release_tracing() -> None:
+	"""Give up this thread's claim; does nothing when another thread holds it."""
+	global _tracing_thread
+	with _active_profiler_lock:
+		if _tracing_thread is threading.current_thread():
+			_tracing_thread = None
+
+
+def note_overlap(run_uuid: str) -> None:
+	"""Count a request or job left untraced by ``claim_tracing``. Best-effort."""
+	def _count():
+		key = frappe.cache.make_key(_redis_keys.lp_overlapped(run_uuid))
+		frappe.cache.incr(key)
+		frappe.cache.expire(key, DATA_TTL_SECONDS)
+
+	safe_call.best_effort(_count, None)
+
+
+def overlap_count(run_uuid: str) -> int:
+	key = _redis_keys.lp_overlapped(run_uuid)
+	return safe_call.best_effort(lambda: int(frappe.cache.get(frappe.cache.make_key(key)) or 0), 0)
 
 
 def incr_active_profilers() -> int:
@@ -1227,7 +1271,7 @@ def cleanup_run(run_uuid: str) -> None:
 	_require_frappe()
 	keys = [frappe.cache.make_key(key_fn(run_uuid)) for key_fn in (
 		_redis_keys.lp_picks, _redis_keys.lp_source, _redis_keys.lp_samples,
-		_redis_keys.lp_sample_state, _redis_keys.lp_budget_hit,
+		_redis_keys.lp_sample_state, _redis_keys.lp_budget_hit, _redis_keys.lp_overlapped,
 	)]
 	try:
 		# delete_value suppresses connection errors in Frappe. Use raw DEL so

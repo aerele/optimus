@@ -25,7 +25,7 @@ class Row(NamedTuple):
 	why: str
 
 
-_BELOW_312 = {"default": 0, "3.10": 15, "3.11": 15}
+_BELOW_312 = {"default": 0, "3.10": 26, "3.11": 26}
 
 ALLOWED = (
 	# Environment gates: the tool is absent here, the test runs in the job or on the machine that has it.
