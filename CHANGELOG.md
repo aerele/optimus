@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.238] - 2026-12-31
+
+### Fixed
+
+- The report now says at the top when server resource readings, repeated call details, lock waits or Python call trees expired before the analysis. A report with missing data no longer says that all is well.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

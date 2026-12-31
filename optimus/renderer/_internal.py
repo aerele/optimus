@@ -23,6 +23,7 @@ from markupsafe import Markup
 from optimus.ai_guardrails import render_validation_budget
 from optimus.analyzers.base import (
 	DEFAULT_DISPLAY_THRESHOLD_MS,
+	MISSING_DATA_PREFIX,
 	OWN_EXCLUDED_KEY,
 	SEVERITY_ORDER,
 	format_duration_markers,
@@ -895,6 +896,9 @@ def render(
 		if w.startswith("⚠ TRUNCATED:"):
 			truncation_banner = w
 			break
+	missing_data_notes = [
+		w.removeprefix(MISSING_DATA_PREFIX) for w in analyzer_warnings if w.startswith(MISSING_DATA_PREFIX)
+	]
 
 	# v0.5.2: sub-group findings by top-level app so the report reads
 	# "myapp (3 findings, ~420ms)" → 3 cards, instead of a flat list
@@ -1037,6 +1041,7 @@ def render(
 		session_doc,
 		large_duration_threshold_ms=_large_duration_threshold_ms,
 		actions=list(actions) + list(actions_framework),
+		missing_data=bool(missing_data_notes),
 	)
 	# Phase K.5: nested-<details> call-tree panel for the slowest
 	# action. Empty string when no action carries a call_tree_json.
@@ -1090,6 +1095,7 @@ def render(
 	)
 	_summary_ctx.actions = list(actions) + list(actions_framework)
 	_summary_ctx.findings = all_findings
+	_summary_ctx.warnings = analyzer_warnings
 	summary_html_rendered = _build_summary_html(
 		_summary_ctx,
 		int(getattr(session_doc, "total_queries", 0) or 0),
@@ -1140,6 +1146,7 @@ def render(
 		"analyzer_warnings": analyzer_warnings,
 		"ai_fix_tokens": _ai_fix_tokens,
 		"truncation_banner": truncation_banner,
+		"missing_data_notes": missing_data_notes,
 		"own_excluded_note": _own_excluded_note(own_excluded),
 		"findings_by_app": findings_by_app,
 		"observational_findings_by_app": observational_findings_by_app,
@@ -1880,12 +1887,13 @@ def _compose_tldr(
 	session_doc: Any,
 	large_duration_threshold_ms: float = DEFAULT_DISPLAY_THRESHOLD_MS,
 	actions: list[dict] | None = None,
+	missing_data: bool = False,
 ) -> dict:
 	"""Compose the TL;DR hero block from the single highest-impact finding
 	(severity desc, then impact desc), with impact / loop-count / hook-name
 	highlighted via ``<span class="hot">``. Empty ``findings`` gives the
-	clean-session branch. Uses ``Markup.format`` (not f-strings) so the spans
-	survive Jinja autoescape.
+	clean-session branch, which with ``missing_data`` does not call the session
+	clean. Uses ``Markup.format`` (not f-strings) so the spans survive Jinja autoescape.
 
 	Returns ``{"label": str, "headline_markup": Markup, "sub_markup": Markup}``.
 	"""
@@ -1898,16 +1906,26 @@ def _compose_tldr(
 
 	if not findings:
 		# Clean-session branch no signal red.
+		headline = Markup(
+			"Nothing to fix in this session - total {duration} across "
+			"{actions} operation{plural}, all under threshold."
+		).format(
+			duration=_fmt(total_ms),
+			actions=total_actions,
+			plural="s" if total_actions != 1 else "",
+		)
+		if missing_data:
+			# Nothing found in the data at hand says nothing about the data that is missing.
+			from frappe import _
+
+			headline = Markup("{}").format(
+				_("No finding in the recorded data. Some data is missing, see above.")
+				if total_actions
+				else _("No request was recorded. Some data is missing, see above.")
+			)
 		return {
 			"label": "Clean session",
-			"headline_markup": Markup(
-				"Nothing to fix in this session - total {duration} across "
-				"{actions} operation{plural}, all under threshold."
-			).format(
-				duration=_fmt(total_ms),
-				actions=total_actions,
-				plural="s" if total_actions != 1 else "",
-			),
+			"headline_markup": headline,
 			"sub_markup": Markup(
 				"Total active time: {duration} "
 				"<small class=\"scope-tag\">consolidated &middot; session</small> "
