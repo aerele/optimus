@@ -189,6 +189,22 @@ class TestPhase2CaptureRedisContract(FrappeTestCase):
 		assert self.capture.stop_line_profile_pass(self.other, self.actor)
 		assert frappe.cache.get_value(redis_keys.lp_active(self.actor)) is None
 
+	def test_a_finished_request_restarts_only_the_timer_of_its_own_run(self):
+		from optimus import redis_keys
+		key = frappe.cache.make_key(redis_keys.lp_active(self.actor))
+		self.start()
+		frappe.cache.expire(key, 60)
+		self.capture.renew_own_run(self.other, self.actor)
+		assert frappe.cache.ttl(key) <= 60
+		self.capture.renew_own_run(self.run, self.actor)
+		assert frappe.cache.ttl(key) > 60
+		frappe.cache.set_value(redis_keys.lp_active(self.actor), self.run, expires_in_sec=60)  # Frappe's own format
+		self.capture.renew_own_run(self.run, self.actor)
+		assert frappe.cache.ttl(key) > 60
+		assert self.capture.stop_line_profile_pass(self.run, self.actor)
+		self.capture.renew_own_run(self.run, self.actor)
+		assert frappe.cache.ttl(key) == -2  # no such key
+
 	def test_duplicate_start_publishes_no_losing_input(self):
 		from optimus import redis_keys
 		self.start()

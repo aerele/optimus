@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.264] - 2026-12-31
+
+### Fixed
+
+- Line profiling could end while you were still working: a long request counted as idle time, so the next request was not traced. The 10-minute idle timer now also restarts when a traced request or background job ends.
+
+---
+
 ## [0.12.199] - 2026-12-30
 
 ### Fixed
