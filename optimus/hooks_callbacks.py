@@ -340,12 +340,9 @@ def after_request(*args, **kwargs):
 		if not recording_uuid:
 			return
 
-		# Pass the current user so register_recording can refresh the
-		# active-session TTL (Round 2 fix #2) without re-reading meta.
-		user = getattr(frappe.session, "user", None)
-		registered = session.register_recording(
-			session_uuid, recording_uuid, user=user
-		)
+		# No user: the handler may have switched it, so the session's own user is read
+		# from its metadata to renew the right pointer.
+		registered = session.register_recording(session_uuid, recording_uuid)
 		_flag_sql_recording_off(recorder, recording_uuid)
 		if not registered:
 			# Cap hit the recording is in RECORDER_REQUEST_HASH but not
@@ -670,10 +667,7 @@ def after_job(method=None, kwargs=None, result=None, **rest):
 		if not recording_uuid:
 			return
 
-		user = getattr(frappe.session, "user", None)
-		registered = session.register_recording(
-			session_uuid, recording_uuid, user=user
-		)
+		registered = session.register_recording(session_uuid, recording_uuid)
 		_flag_sql_recording_off(recorder, recording_uuid)
 		if not registered:
 			safe_call.log_error_line(

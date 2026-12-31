@@ -232,7 +232,7 @@ class TestAfterRequest:
 
 		hc.after_request(response=response)
 
-		assert env.store.registered == [("s1", "rec-1", "alice@example.com")]
+		assert env.store.registered == [("s1", "rec-1", None)]
 		assert env.dumped == ["rec-1"]
 		assert env.headers == [("rec-1", response)]
 		assert not hasattr(env.local, "optimus_session_id")
@@ -492,17 +492,18 @@ class TestBeforeJob:
 		assert "optimus before_job" in env.errors
 
 
+@pytest.fixture
+def rq(monkeypatch):
+	import sys
+
+	holder = types.SimpleNamespace(job=types.SimpleNamespace(id="rq-1"))
+	fake = types.ModuleType("rq")
+	fake.get_current_job = lambda: holder.job
+	monkeypatch.setitem(sys.modules, "rq", fake)
+	return holder
+
+
 class TestAfterJob:
-	@pytest.fixture
-	def rq(self, monkeypatch):
-		import sys
-
-		holder = types.SimpleNamespace(job=types.SimpleNamespace(id="rq-1"))
-		fake = types.ModuleType("rq")
-		fake.get_current_job = lambda: holder.job
-		monkeypatch.setitem(sys.modules, "rq", fake)
-		return holder
-
 	def _finished_job(self, env):
 		env.local.optimus_session_id = "s1"
 		env.local.optimus_bg_session_uuid = "s1"
@@ -517,7 +518,7 @@ class TestAfterJob:
 
 		hc.after_job(method="m", kwargs={}, result=None)
 
-		assert env.store.registered == [("s1", "rec-9", "alice@example.com")]
+		assert env.store.registered == [("s1", "rec-9", None)]
 		assert env.store.cleared_jobs == [("s1", "rq-1")]
 		assert env.store.job_recordings == [("s1", "rq-1", "rec-9")]
 		assert env.bg_finished == [("s1", "rq-1")]
@@ -590,3 +591,128 @@ class TestAfterJob:
 		hc.after_job()
 
 		assert not hasattr(env.local, "optimus_session_id")
+
+
+class ClockCache:
+	"""The part of frappe.cache that ``optimus.session`` uses here, with expiry on a clock the test moves."""
+
+	def __init__(self):
+		self.now = 0
+		self.data = {}
+		self.expires = {}
+
+	def make_key(self, key, *args, **kwargs):
+		return key
+
+	def get_value(self, key, *args, **kwargs):
+		if key in self.expires and self.expires[key] <= self.now:
+			self.delete_value(key)
+		return self.data.get(key)
+
+	def set_value(self, key, value, expires_in_sec=None, **kwargs):
+		self.data[key] = value
+		self.expires.pop(key, None)
+		if expires_in_sec:
+			self.expires[key] = self.now + expires_in_sec
+
+	def delete_value(self, key, *args, **kwargs):
+		self.data.pop(key, None)
+		self.expires.pop(key, None)
+
+	def expire_key(self, key, ttl):
+		if self.get_value(key) is not None:
+			self.expires[key] = self.now + ttl
+
+	def sadd(self, key, *values):
+		self.data.setdefault(key, set()).update(values)
+
+	def smembers(self, key):
+		return set(self.get_value(key) or ())
+
+
+class TestUserSwitchedWhileRecorded:
+	"""Recorded code may call ``frappe.set_user`` and not switch back (real session state)."""
+
+	ALICE, ADMIN = "alice@example.com", "Administrator"
+
+	@pytest.fixture
+	def clock(self, env, monkeypatch):
+		from optimus import session
+
+		cache = ClockCache()
+		monkeypatch.setattr(frappe, "cache", cache, raising=False)
+		monkeypatch.setattr(frappe, "conf", {}, raising=False)
+		monkeypatch.setattr(session, "frappe", frappe)
+		monkeypatch.setattr(hc, "session", session)
+
+		def record(**kwargs):
+			env.recorded.append(kwargs)
+			frappe.local._recorder = types.SimpleNamespace(uuid=f"rec-{len(env.recorded)}")
+
+		monkeypatch.setattr(frappe.recorder, "record", record, raising=False)
+		# Both users are recording, each into a session of their own.
+		for user, uuid in ((self.ALICE, "s1"), (self.ADMIN, "s-admin")):
+			session.set_session_meta(uuid, {"user": user})
+			cache.set_value(session._active_key(user), uuid, expires_in_sec=session.SESSION_TTL_SECONDS)
+		return cache
+
+	def _start_unit(self, monkeypatch):
+		"""A fresh request or job of alice: its own ``frappe.local`` and session user."""
+		monkeypatch.setattr(frappe, "local", types.SimpleNamespace(form_dict={}, response=None))
+		monkeypatch.setattr(frappe, "session", types.SimpleNamespace(user=self.ALICE))
+
+	def _request(self, monkeypatch):
+		self._start_unit(monkeypatch)
+		hc.before_request()
+		frappe.session.user = self.ADMIN
+		hc.after_request()
+
+	def test_requests_of_a_busy_flow_stay_recorded(self, env, clock, monkeypatch):
+		from optimus import session
+
+		for _ in range(3):  # one request every 400 s; the pointer lives 600 s
+			self._request(monkeypatch)
+			clock.now += 400
+
+		assert session.get_recordings("s1") == ["rec-1", "rec-2", "rec-3"]
+		assert session.get_active_session_for(self.ALICE) == "s1"
+		assert env.errors == []
+
+	def test_the_switched_to_users_own_session_is_not_extended(self, clock, monkeypatch):
+		from optimus import session
+
+		clock.now = 500
+		self._request(monkeypatch)
+		clock.now = 700  # past the 600 s that Administrator's own pointer had
+
+		assert session.get_active_session_for(self.ADMIN) is None
+
+	def test_a_job_renews_the_recording_users_pointer(self, env, clock, rq, monkeypatch):
+		from optimus import session
+
+		clock.now = 500
+		self._start_unit(monkeypatch)
+		hc.before_job(method="m", kwargs={"_profiler_session_id": "s1"})
+		frappe.session.user = self.ADMIN
+		hc.after_job(method="m", kwargs={})
+		clock.now = 900
+
+		assert session.get_recordings("s1") == ["rec-1"]
+		assert session.get_active_session_for(self.ALICE) == "s1"
+		assert session.get_active_session_for(self.ADMIN) is None
+		assert env.errors == []
+
+	def test_a_request_that_ends_after_its_session_was_cleaned_up_renews_nothing(self, clock, monkeypatch):
+		from optimus import session
+
+		clock.now = 500
+		self._start_unit(monkeypatch)
+		hc.before_request()
+		session.delete_session_state("s1")
+		session.clear_active_session(self.ALICE)
+		frappe.session.user = self.ADMIN
+		hc.after_request()
+		clock.now = 700
+
+		assert session.get_active_session_for(self.ALICE) is None
+		assert session.get_active_session_for(self.ADMIN) is None
