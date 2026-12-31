@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.262] - 2026-12-31
+
+### Added
+
+- A slow `get_all` or `get_list` that reads every column now says so in its finding. A slow `get_all` that reads only names points to `frappe.db.count()`.
+
+---
+
 ## [0.12.260] - 2026-12-31
 
 ### Changed

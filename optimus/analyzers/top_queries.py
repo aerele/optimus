@@ -21,6 +21,7 @@ from optimus.analyzers.base import (
 	is_profiler_own_query,
 	walk_callsite_str,
 )
+from optimus.analyzers.orm_calls import slow_read_tip
 
 DEFAULT_TOP_N = 20
 # v0.6.0 Round 6: was a hardcoded constant, now Optimus Settings
@@ -88,6 +89,7 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
 					"action_idx": action_idx,
 					"recording_uuid": recording.get("uuid"),
 					"callsite": walk_callsite_str(call.get("stack")),
+					"stack": call.get("stack"),
 				}
 			)
 
@@ -121,6 +123,7 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
 					f"A single query took {dur(q['query_duration_ms'])} to run. "
 					"This is one of the slowest queries in the session and is "
 					"a likely candidate for optimization."
+					+ slow_read_tip(q["stack"], q["normalized_query"])
 				),
 				"technical_detail_json": json.dumps(
 					{
@@ -146,6 +149,8 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
 			}
 		)
 
+	for q in top:
+		del q["stack"]
 	return AnalyzerResult(findings=findings, aggregate={"top_queries": top})
 
 

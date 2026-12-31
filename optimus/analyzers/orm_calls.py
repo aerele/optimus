@@ -5,7 +5,7 @@
 
 import re
 
-from optimus.analyzers.base import _frame_filename, is_frappe_path, is_optimus_path
+from optimus.analyzers.base import _frame_filename, is_frappe_path, is_optimus_path, walk_callsite
 
 _API_FILE_RE = re.compile(r"(?:^|/)frappe/(?:__init__|database/[^/]+|model/document|model/delete_doc)\.py$")
 _DATABASE_FILE_RE = re.compile(r"(?:^|/)frappe/database/[^/]+\.py$")
@@ -170,3 +170,30 @@ REDUNDANT_DOC_HINT = (
 	"Load the document once before the loop. If the code only reads it, frappe.get_cached_doc() "
 	"also avoids the repeated load."
 )
+
+_FIRST_COLUMN = r"\s*select\s+(?:[`\"][^`\"]+[`\"]\.)?"
+_ALL_COLUMNS_RE = re.compile(_FIRST_COLUMN + r"\*\s+from\b", re.I)
+_ONLY_NAME_RE = re.compile(_FIRST_COLUMN + r"[`\"]?name[`\"]?\s+from\b", re.I)
+_LIMIT_RE = re.compile(r"\blimit\b", re.I)
+
+
+TIP = " Tip: "
+
+
+def slow_read_tip(stack, sql) -> str:
+	"""A sentence for a slow ``frappe.get_all()`` or ``get_list()`` that reads more than it may need, or ""."""
+	if not isinstance(sql, str):
+		return ""
+	all_columns = _ALL_COLUMNS_RE.match(sql)
+	if not all_columns and not (_ONLY_NAME_RE.match(sql) and not _LIMIT_RE.search(sql)):
+		return ""
+	callsite = walk_callsite(stack)
+	call = orm_call(stack, callsite)
+	if call not in ("get_all", "get_list"):
+		return ""
+	start = f"{TIP}{_LABELS[call]} at {callsite.get('filename')}:{callsite.get('lineno')} "
+	if all_columns:
+		return start + "asks for every column. Name only the fields the code uses."
+	if call == "get_all":
+		return start + "loads every name. If the code only counts them, use frappe.db.count()."
+	return ""
