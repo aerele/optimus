@@ -211,7 +211,9 @@ def _mismatch_reason(block: list[str], code) -> str | None:
 	head = (tree.body[0].body[0] if indented else tree.body[0]) if tree.body else None
 	if not isinstance(head, (ast.FunctionDef, ast.AsyncFunctionDef)):
 		return _("it is not a def statement")
-	if head.name != code.co_name:
+	# The loaded code starts on a def or decorator line. A comment or blank line there means the
+	# file gained lines above the function after this process loaded it.
+	if head.name != code.co_name or not re.match(r"\s*(@|def\b|async\b)", block[0]):
 		return _("its source no longer matches the code the server loaded")
 	return None
 
@@ -340,8 +342,33 @@ def _validate_samples(samples):
 		for record in batch:
 			if (not isinstance(record, dict) or not _bounded_text(record.get("file"), 4096)
 				or not _bounded_text(record.get("qualname"), 500) or not _uint(record.get("lineno"), positive=True)
+				or (record.get("first_lineno") is not None and not _uint(record["first_lineno"], positive=True))
 				or not _uint(record.get("hits")) or not _uint(record.get("total_us"))):
 				raise CaptureInputError("Line profiling sample record is malformed")
+
+
+def _pick_starts(picks: list[dict]) -> dict[tuple[str, str], set[int]]:
+	starts: dict[tuple[str, str], set[int]] = {}
+	for pick in picks:
+		starts.setdefault(_function_key(pick), set()).add(pick["first_lineno"])
+	return starts
+
+
+def _function_key(entry: dict) -> tuple[str, str]:
+	return entry["file"], entry["qualname"]
+
+
+def _from_changed_source(record: dict, starts: dict) -> bool:
+	"""Whether this line was timed in a version of the picked function that starts on another line."""
+	known = starts.get(_function_key(record))
+	return bool(known) and record.get("first_lineno") is not None and record["first_lineno"] not in known
+
+
+def changed_functions(samples: list[list[dict]], picks: list[dict]) -> list[str]:
+	"""Picked functions with line times from a worker that runs another version of their file."""
+	starts = _pick_starts(picks)
+	changed = {_function_key(r) for batch in samples for r in batch if r.get("hits") and _from_changed_source(r, starts)}
+	return [pick["dotted_path"] for pick in picks if _function_key(pick) in changed]
 
 
 def aggregate_samples(samples: list[list[dict]], picks: list[dict]) -> list[dict]:
@@ -361,8 +388,11 @@ def aggregate_samples(samples: list[list[dict]], picks: list[dict]) -> list[dict
 	_validate_samples(samples)
 	# Build a lookup: (file, qualname, lineno) → cumulative {hits, total_us}
 	totals: dict[tuple[str, str, int], dict] = {}
+	starts = _pick_starts(picks)
 	for batch in samples:
 		for record in batch:
+			if _from_changed_source(record, starts):
+				continue  # its line numbers mean other lines; ``changed_functions`` reports it
 			key = (record["file"], record["qualname"], int(record["lineno"]))
 			entry = totals.get(key)
 			if entry is None:
@@ -1083,7 +1113,7 @@ def serialize_stats(profiler) -> list[dict]:
 	# Convert whatever unit `time` is in to microseconds.
 	us_factor = unit / 1e-6  # 1.0 when unit is microseconds
 	samples: list[dict] = []
-	for (filename, _start_lineno, qualname), entries in (stats.timings or {}).items():
+	for (filename, first_lineno, qualname), entries in (stats.timings or {}).items():
 		for entry in entries:
 			# line_profiler tuples vary across versions; first three fields
 			# are always (lineno, hits, time).
@@ -1091,6 +1121,7 @@ def serialize_stats(profiler) -> list[dict]:
 			samples.append({
 				"file": filename,
 				"qualname": qualname,
+				"first_lineno": int(first_lineno),
 				"lineno": int(lineno),
 				"hits": int(hits),
 				"total_us": int(round(float(time_value) * us_factor)),
