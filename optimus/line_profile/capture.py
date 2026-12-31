@@ -922,8 +922,11 @@ def note_overlap(run_uuid: str) -> None:
 
 
 def overlap_count(run_uuid: str) -> int:
-	key = _redis_keys.lp_overlapped(run_uuid)
-	return safe_call.best_effort(lambda: int(frappe.cache.get(frappe.cache.make_key(key)) or 0), 0)
+	def _read():
+		key = frappe.cache.make_key(_redis_keys.lp_overlapped(run_uuid))
+		return int(frappe.cache.get(key) or 0)  # nosemgrep: frappe-cache-breaks-multitenancy -- the key is built with make_key
+
+	return safe_call.best_effort(_read, 0)
 
 
 def incr_active_profilers() -> int:
