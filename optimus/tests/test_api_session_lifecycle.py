@@ -33,6 +33,12 @@ class FakeSessionStore:
 	def clear_active_session(self, user):
 		self.active.pop(user, None)
 
+	def clear_active_session_if(self, user, uuid):
+		if self.active.get(user) != uuid:
+			return False
+		self.active.pop(user)
+		return True
+
 	def set_session_meta(self, uuid, meta):
 		self.meta[uuid] = meta
 
@@ -241,6 +247,34 @@ class TestStop:
 
 		assert out["ran_inline"] is True
 		assert out["status"] == "Failed"
+
+	def test_a_slow_stop_keeps_the_pointer_of_a_session_started_meanwhile(self, env, monkeypatch):
+		_scheduler(monkeypatch, disabled=False)
+		env.store.active["alice@example.com"] = "u1"
+		_row(env)
+		# Another tab starts u2 after this Stop read the pointer and before it removes it.
+		monkeypatch.setattr(
+			capture,
+			"_force_stop_inflight_capture",
+			lambda **kw: env.store.set_active_session("alice@example.com", "u2"),
+		)
+
+		out = api.stop()
+
+		assert out["session_uuid"] == "u1"
+		assert env.db.rows["u1"]["status"] == "Stopping"
+		assert env.store.active["alice@example.com"] == "u2"
+
+	def test_a_pointer_that_keeps_changing_under_the_check_is_still_removed(self, env, monkeypatch):
+		_scheduler(monkeypatch, disabled=False)
+		env.store.active["alice@example.com"] = "u1"
+		_row(env)
+		# None: every attempt lost to a request renewing the pointer. Recording must still end.
+		monkeypatch.setattr(env.store, "clear_active_session_if", lambda user, uuid: None)
+
+		api.stop()
+
+		assert "alice@example.com" not in env.store.active
 
 	def test_stop_of_a_session_with_no_row_does_not_queue_analyze(self, env, monkeypatch):
 		_scheduler(monkeypatch, disabled=False)
@@ -462,7 +496,7 @@ class TestStopAfterTheIdleExpiry:
 		_row(env, "B", "OPT-B", started_at=2)
 		env.store.active["alice@example.com"] = "B"
 		live_stops = []
-		monkeypatch.setattr(api, "_clear_active", lambda user: live_stops.append(user))
+		monkeypatch.setattr(api, "_clear_active", lambda user, session_uuid: live_stops.append(user))
 
 		out = api.stop(session_uuid="A")
 

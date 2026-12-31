@@ -561,7 +561,7 @@ def _stop_session(user: str, session_uuid: str, pointer: bool = True) -> tuple[s
 	infra_capture._force_stop_inflight(frappe.local)
 
 	if pointer:
-		_clear_active(user)
+		_clear_active(user, session_uuid)
 	docname = _mark_stopping(user, session_uuid)
 	if not docname:
 		return None, False
@@ -639,13 +639,15 @@ def _publish_session_event(
 		pass
 
 
-def _clear_active(user: str) -> None:
-	"""Remove the user's active session pointer from Redis.
+def _clear_active(user: str, session_uuid: str) -> None:
+	"""Remove the user's pointer to this session, so no further request is recorded into it.
 
-	Idempotent; safe to call even if no session is active. Once this
-	returns, no further requests from this user will activate recording.
+	A pointer that names another session stays: another tab may have started one since this
+	Stop read it. When the pointer keeps changing under the check, requests of this session
+	are renewing it, so it is removed as it is.
 	"""
-	session.clear_active_session(user)
+	if session.clear_active_session_if(user, session_uuid) is None:
+		session.clear_active_session(user)
 
 
 def _mark_stopping(user: str, session_uuid: str) -> str | None:
