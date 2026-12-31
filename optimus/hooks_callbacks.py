@@ -15,6 +15,7 @@ user). Frappe's own ``after_request`` runs before ours, so the recording is
 already dumped to Redis by the time we register its UUID.
 """
 
+import sys
 import time
 
 import frappe
@@ -748,6 +749,11 @@ def after_job(method=None, kwargs=None, result=None, **rest):
 				delattr(frappe.local, "optimus_bg_job_start_mono")
 			except AttributeError:
 				pass
+		if hasattr(frappe.local, "optimus_bg_job_trace_before"):
+			try:
+				delattr(frappe.local, "optimus_bg_job_trace_before")
+			except AttributeError:
+				pass
 		if hasattr(frappe.local, "optimus_infra_start"):
 			try:
 				delattr(frappe.local, "optimus_infra_start")
@@ -955,6 +961,9 @@ def _track_bg_job_started(session_uuid: str, method) -> None:
 	``setdefault`` for method), so safe when the enqueue patch already recorded it.
 	"""
 	try:
+		# Frappe runs a retry inside the ``except`` of the failed attempt, so that attempt's
+		# error stays in flight. Remember its traceback: this run did not raise it.
+		frappe.local.optimus_bg_job_trace_before = sys.exc_info()[2]
 		from rq import get_current_job
 
 		rq_job = get_current_job()
@@ -991,16 +1000,15 @@ def _track_bg_job_finished(session_uuid: str, job_id: str) -> None:
 	   persisted row directly so a late completion still shows without re-analyze.
 
 	Status comes from ``sys.exc_info()``: a ``JobTimeoutException`` class name maps
-	to "Timeout", any other exception to "Failed", none to "Completed". Each write
+	to "Timeout", any other exception to "Failed", none to "Completed". An error that
+	was already in flight when the run started (same traceback) is not one. Each write
 	path has its own try/except so one failure never suppresses the other. The
 	whole thing is guarded so a tracking bug can't break the job.
 	"""
 	# Compute terminal status + timing once; both write paths reuse them.
 	try:
-		import sys
-
-		exc_type, exc_value, _ = sys.exc_info()
-		if exc_type is None:
+		exc_type, exc_value, trace = sys.exc_info()
+		if exc_type is None or trace is getattr(frappe.local, "optimus_bg_job_trace_before", None):
 			status, error = "Completed", None
 		else:
 			# Match on the class name (not isinstance) so we don't have to
