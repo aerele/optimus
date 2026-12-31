@@ -4,6 +4,8 @@
 """Tests for call_tree_json overflow handling in analyze._apply_overflow_or_pass."""
 
 import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -45,7 +47,7 @@ def test_apply_overflow_below_threshold_returns_unchanged():
 	assert overflow_url is None
 
 
-def test_apply_overflow_above_threshold_writes_file_and_returns_marker():
+def test_apply_overflow_above_threshold_writes_the_file_and_keeps_a_fitted_tree():
 	big = _big_tree(approx_kb=300)
 	tree_json = json.dumps(big, default=str)
 	assert len(tree_json) > 200_000
@@ -56,10 +58,11 @@ def test_apply_overflow_above_threshold_writes_file_and_returns_marker():
 	result, overflow_url = analyze._apply_overflow_or_pass(
 		tree_json, action_idx=0, docname="PS-001", write_file=fake_write,
 	)
+	assert overflow_url == "/files/optimus_call_tree_PS-001_action_0.json"
+	assert len(result) < analyze.CALL_TREE_OVERFLOW_THRESHOLD_BYTES
 	parsed = json.loads(result)
-	assert parsed.get("_overflow") is True
-	assert parsed.get("url") == overflow_url
-	assert overflow_url is not None
+	assert parsed["_truncated"] is True
+	assert big["children"][-1]["function"] in {c["function"] for c in parsed["children"]}  # the slowest is kept
 
 
 def test_apply_overflow_falls_back_to_truncation_on_file_failure():
@@ -141,3 +144,42 @@ def test_hard_truncate_tree_keeps_top_n_frames():
 	functions = [c["function"] for c in truncated["children"]]
 	assert "f399" in functions
 	assert "f0" not in functions
+
+
+def _persist_trees(monkeypatch, trees):
+	"""``analyze._persist`` for one action per tree. Returns the session doc, the context and the
+	names of the Files it inserted."""
+	doc = MagicMock(notes="written by the user")
+	inserted = []
+
+	def get_doc(first, *args):
+		if not isinstance(first, dict):
+			return doc
+		inserted.append(first["file_name"])
+		return MagicMock(file_url=f"/private/files/{first['file_name']}")
+
+	monkeypatch.setattr(analyze, "frappe", SimpleNamespace(
+		get_doc=get_doc, db=SimpleNamespace(get_value=lambda *a: doc.notes, set_value=lambda *a, **kw: None)))
+	monkeypatch.setattr(analyze, "safe_commit", lambda: None)
+	monkeypatch.setattr(analyze.session, "get_jobs", lambda *a: [])
+	context = analyze.AnalyzeContext("fake-session", "PS-001")
+	context.actions = [{"call_tree_json": json.dumps(tree)} for tree in trees]
+	analyze._persist("PS-001", context, [])
+	return doc, context, inserted
+
+
+def test_a_truncation_warning_is_stored_on_the_session(monkeypatch):
+	doc, context, _inserted = _persist_trees(
+		monkeypatch, [{"function": "<root>", "children": [], "x": "y" * 16_000_001}])
+
+	assert any("hard-truncated" in w for w in context.warnings)  # the writer did report it
+	assert "hard-truncated" in (doc.analyzer_warnings or "")
+
+
+def test_two_overflowed_actions_get_their_own_file_name_and_warning_number(monkeypatch):
+	doc, context, inserted = _persist_trees(monkeypatch, [_big_tree(300), _big_tree(300)])
+
+	names = ["optimus_call_tree_PS-001_action_1.json", "optimus_call_tree_PS-001_action_2.json"]
+	assert inserted == names
+	assert [a["call_tree_overflow_file"] for a in context.actions] == [f"/private/files/{n}" for n in names]
+	assert [line.split(":")[0] for line in doc.analyzer_warnings.splitlines()] == ["Action 1", "Action 2"]

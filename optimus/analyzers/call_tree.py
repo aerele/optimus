@@ -1870,7 +1870,7 @@ def analyze(recordings: list, context) -> AnalyzerResult:
 			tree = _strip_profiler_frames(tree)
 		except Exception:
 			context.warnings.append(
-				f"Reconciliation failed for action {action_idx} (see error log)"
+				f"Reconciliation failed for action {action_idx + 1} (see error log)"
 			)
 			tree = {
 				"function": "<root>", "children": [],

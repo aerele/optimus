@@ -1448,6 +1448,20 @@ def _export_index_advice(findings: list[dict], tables) -> None:
 	lookup.log_unlisted_failures()
 
 
+def _fits_in_a_json_response(tree) -> bool:
+	"""False when the export response could not be written with ``tree`` in it. Python 3.10 and
+	3.11 count the nesting of JSON against the recursion limit and Frappe 15 writes a response
+	with ``json``."""
+	import json
+
+	try:
+		# The containers the response puts around one action's tree.
+		json.dumps({"message": {"actions": [{"call_tree": tree}]}})
+	except RecursionError:
+		return False
+	return True
+
+
 @frappe.whitelist()
 def export_session(session_uuid: str) -> dict:
 	"""Export an Optimus Session as a structured JSON blob for programmatic
@@ -1493,6 +1507,29 @@ def export_session(session_uuid: str) -> dict:
 			return json.loads(value)
 		except Exception:
 			return []
+
+	from optimus.call_tree_store import CallTrees, is_overflow_marker, slowest_first
+
+	saved_trees = CallTrees(doc.name)
+	# Read the slowest actions first, so the read budget goes to them.
+	for action in slowest_first(doc.actions or []):
+		if is_overflow_marker(action.call_tree_json):
+			saved_trees.get(action.call_tree_json)
+
+	def _call_tree(raw):
+		"""The tree of one row. A row that only points at a File gives that File's tree."""
+		stored = _parse_json_field(raw)
+		if not is_overflow_marker(raw):
+			return stored
+		tree = saved_trees.get(raw)
+		if tree is not None and _fits_in_a_json_response(tree):
+			return tree
+		missing = {**stored, "unavailable": True}
+		if tree is not None:
+			missing["reason"] = "call_tree_too_deep_for_json"
+		elif saved_trees.over_budget(raw):
+			missing["reason"] = "saved_call_trees_too_large_together"
+		return missing
 
 	findings = [
 		{
@@ -1553,8 +1590,9 @@ def export_session(session_uuid: str) -> dict:
 				"queries_count": a.queries_count,
 				"query_time_ms": a.query_time_ms,
 				"slowest_query_ms": a.slowest_query_ms,
-				# v0.3.0: include the call tree (or its overflow marker)
-				"call_tree": _parse_json_field(getattr(a, "call_tree_json", None)),
+				# The tree as stored on the row: fitted when it was too large, the full one in a File.
+				# Sessions analyzed before 0.12.207 stored only a marker, which is read back here.
+				"call_tree": _call_tree(getattr(a, "call_tree_json", None)),
 			}
 			for a in (doc.actions or [])
 		],
@@ -1868,7 +1906,7 @@ def get_config_profiles() -> dict:
 # this surface is the thin transport layer.
 
 
-def _picker_empty_hint(action_count, with_tree, parsed_ok, candidate_count, ignored_apps_filtered=0):
+def _picker_empty_hint(action_count, with_tree, parsed_ok, candidate_count, ignored_apps_filtered=0, unreadable=0, over_budget=0):
 	"""Map the picker's empty-state counter triple to a human-readable reason,
 	shown in the dialog when the curated list is empty so the operator can
 	self-diagnose."""
@@ -1885,6 +1923,22 @@ def _picker_empty_hint(action_count, with_tree, parsed_ok, candidate_count, igno
 			"before the Sprint-1 HMAC fix loaded. Run ``bench "
 			"restart`` and capture a new session. Existing Ready "
 			"sessions can be repaired only by re-running analyze."
+		)
+	# Nothing is offered when no frame was found and also when every frame found was ignored.
+	if (unreadable or over_budget) and ignored_apps_filtered >= candidate_count:
+		if unreadable:
+			lost = "The saved call tree file of this session cannot be read"
+			remedy = "Record the flow again in a new session, or type the function you want below."
+		else:
+			lost = "The saved call trees of this session are too large together to load"
+			remedy = "Type the function you want below."
+		if not ignored_apps_filtered:
+			return f"{lost}, so there is no function to offer. {remedy}"
+		return (
+			f"{lost}. Also, the {ignored_apps_filtered} candidate frame(s) of the trees that were "
+			"read belong to apps on your Ignored Apps list, so there is no function to offer. To "
+			"see those, remove their app from Optimus Settings › Ignored Apps (keep at least one "
+			f"entry, since an empty list restores the framework-app defaults). {remedy}"
 		)
 	if parsed_ok == 0:
 		return (
@@ -1915,13 +1969,12 @@ def _picker_empty_hint(action_count, with_tree, parsed_ok, candidate_count, igno
 def get_phase2_candidates(session_uuid: str) -> dict:
 	"""Return the curated candidate list for the line profiling picker UI.
 
-	Parses each action's ``call_tree_json`` and builds a top-30 list of
+	Reads each action's call tree (``call_tree_store.session_trees``) and builds a top-30 list of
 	user-app frames (framework apps surfaced separately as "observations").
 	The response also carries a ``diagnostic`` dict the dialog renders as a
 	callout when both lists are empty, explaining why.
 	"""
-	import json as _json
-
+	from optimus.call_tree_store import session_trees
 	from optimus.line_profile import capture as _lp_capture
 	from optimus.line_profile import picker as _lp_picker
 
@@ -1933,20 +1986,7 @@ def get_phase2_candidates(session_uuid: str) -> dict:
 
 	doc = frappe.get_doc("Optimus Session", parent_docname)
 
-	trees = []
-	for action in (doc.actions or []):
-		raw = action.call_tree_json
-		if not raw:
-			continue
-		try:
-			tree = _json.loads(raw)
-		except (TypeError, ValueError):
-			continue
-		# pyinstrument trees are stored either as the full session shape
-		# (``{root: {...}}``) or just the root node.
-		if isinstance(tree, dict) and "root" in tree:
-			tree = tree["root"]
-		trees.append(tree)
+	trees, unreadable, over_budget = session_trees(doc)
 
 	# Phase K v0.7 GA: tree-indented DFS picker - parents land in the
 	# list before their children, each row tagged with ``depth`` so
@@ -2000,6 +2040,8 @@ def get_phase2_candidates(session_uuid: str) -> dict:
 				trees_parsed_ok,
 				raw_candidate_count,
 				ignored_apps_filtered=ignored_apps_filtered,
+				unreadable=unreadable,
+				over_budget=over_budget,
 			),
 		},
 	}
@@ -2020,6 +2062,7 @@ def start_line_profile_pass(session_uuid: str, picks: str | list, auto_expand: b
 	import json as _json
 	import uuid as _uuid
 
+	from optimus.call_tree_store import session_trees
 	from optimus.line_profile import capture as _lp_capture
 	from optimus.line_profile import picker as _lp_picker
 
@@ -2076,18 +2119,7 @@ def start_line_profile_pass(session_uuid: str, picks: str | list, auto_expand: b
 		# Load the phase-1 call trees once so expand_hot_chain can search
 		# across all action recordings for the hottest match.
 		parent_doc = frappe.get_doc("Optimus Session", parent_docname)
-		trees: list[dict] = []
-		for action in (parent_doc.actions or []):
-			raw = action.call_tree_json
-			if not raw:
-				continue
-			try:
-				tree = _json.loads(raw)
-			except (TypeError, ValueError):
-				continue
-			if isinstance(tree, dict) and "root" in tree:
-				tree = tree["root"]
-			trees.append(tree)
+		trees, _unreadable, _over_budget = session_trees(parent_doc)
 
 		seen: set[str] = set()
 		# v0.6.0 Round 6: auto-expand depth + min-ms thresholds now read

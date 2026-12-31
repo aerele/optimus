@@ -163,6 +163,7 @@ from optimus.renderer.call_tree_renderer import (
 	_ct_is_other_frame,
 	_ct_is_sql_leaf,
 	_ct_is_user_frame,
+	_load_panel_trees,
 	_render_call_tree_node,
 	_render_call_tree_panel,
 )
@@ -910,7 +911,13 @@ def render(
 	# callsite + an action_ref. Walks the action's pyinstrument tree from the
 	# finding's origin function down to the deepest user-code frame. Lets
 	# non-LLM users see the same actionable chain the AI narrative produces.
-	_attach_drilldown_chains(all_findings, actions, tracked_apps=tracked_apps)
+	# One reader per render, so a tree saved to a File is read once for the
+	# drill-down and the call-tree panel.
+	from optimus.call_tree_store import CallTrees
+
+	call_trees = CallTrees(getattr(session_doc, "name", None))
+	_load_panel_trees(actions, call_trees)
+	_attach_drilldown_chains(all_findings, actions, tracked_apps=tracked_apps, trees=call_trees)
 	# Pin a Slow Hot Path card to the exact hot line inside its deepest user
 	# frame, using the related N+1 / slow-query finding's callsite. A hot path
 	# whose time is in DB calls otherwise shows only the function signature or a
@@ -1043,9 +1050,10 @@ def render(
 	call_tree_html = _render_call_tree_panel(
 		list(actions) + list(actions_framework),
 		threshold_ms=_large_duration_threshold_ms,
+		trees=call_trees,
 	)
 	# B.DI2 aggregate frame-truncation across actions so the Hot Frames
-	# banner can show "captured X frames, only top N shown" without making
+	# banner can say how much the stored call trees kept without making
 	# the reader hunt through analyzer_warnings.
 	frame_truncation = _aggregate_frame_truncation(
 		list(actions) + list(actions_framework)
@@ -1374,6 +1382,7 @@ def _action_to_dict(child: Any) -> dict:
 		# the dict so render-time helpers (drill-down walker, etc.) can look
 		# up the call chain without re-reading the child row.
 		"call_tree_json": getattr(child, "call_tree_json", "") or "",
+		"call_tree_overflow_file": getattr(child, "call_tree_overflow_file", "") or "",
 	}
 
 
@@ -1838,16 +1847,17 @@ def _savings_phrase(pct: float) -> str:
 
 
 def _aggregate_frame_truncation(actions: list[dict]) -> dict:
-	"""Sum captured / kept frames across actions whose call-tree was truncated.
+	"""Sum captured / kept frames across actions whose call-tree was cut.
 
 	Returns ``{"captured": int, "kept": int, "actions_affected": int,
-	"keep_limit": int}``; ``actions_affected == 0`` means no truncation
-	occurred (template hides the banner).
+	"full_trees": int, "note": str}``; ``full_trees`` counts the cut actions whose
+	whole tree is in a File, ``note`` is the banner's text, and
+	``actions_affected == 0`` means nothing was cut (template hides the banner).
 	"""
 	captured = 0
 	kept = 0
 	affected = 0
-	keep_limit = 0
+	full_trees = 0
 	for a in actions or []:
 		raw = a.get("call_tree_json") if isinstance(a, dict) else None
 		if not raw:
@@ -1859,20 +1869,36 @@ def _aggregate_frame_truncation(actions: list[dict]) -> dict:
 		if not isinstance(tree, dict) or not tree.get("_truncated"):
 			continue
 		c = int(tree.get("_captured_frames") or 0)
-		k = int(tree.get("_kept_frames") or 0)
 		if c <= 0:
 			continue
 		captured += c
-		kept += k
+		kept += int(tree.get("_kept_frames") or 0)
 		affected += 1
-		if k > keep_limit:
-			keep_limit = k
+		full_trees += bool(a.get("call_tree_overflow_file"))
 	return {
 		"captured": captured,
 		"kept": kept,
 		"actions_affected": affected,
-		"keep_limit": keep_limit,
+		"full_trees": full_trees,
+		"note": _frame_truncation_note(captured, kept, affected, full_trees) if affected else "",
 	}
+
+
+def _frame_truncation_note(captured: int, kept: int, affected: int, full_trees: int) -> str:
+	"""What the stored call trees kept, and which whole trees the session holds."""
+	from frappe import _
+
+	note = _(
+		"The stored call trees of {0} action(s) were too large and were cut to their slowest frames by "
+		"total time: {1} of {2} frames are kept. The hot frames here were counted before the cut."
+	).format(affected, kept, captured)
+	if full_trees == affected:
+		return note + " " + _("Each full tree was saved as a file on the Optimus Session.")
+	if full_trees:
+		return note + " " + _("Full trees saved as files on the Optimus Session: {0} of {1}.").format(
+			full_trees, affected
+		)
+	return note
 
 
 def _compose_tldr(

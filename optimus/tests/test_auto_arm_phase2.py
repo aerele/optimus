@@ -16,6 +16,8 @@ import frappe
 import pytest
 
 from optimus import analyze
+from optimus.tests.call_tree_fakes import FakeFiles, marker
+from optimus.tests.gate_fakes import DOCNAME
 
 pytestmark = pytest.mark.rq
 
@@ -30,12 +32,17 @@ class FakeCache:
 
 class FakeDoc:
 	def __init__(self, user="u@x.com", phase_2_runs=None, actions=None):
+		self.name = DOCNAME
 		self.user = user
 		self.owner = user
 		self.session_uuid = "sess-1"
 		self._tables = {"phase_2_runs": list(phase_2_runs or []), "actions": list(actions or [])}
 		self.flags = types.SimpleNamespace()
 		self.saved = False
+
+	@property
+	def actions(self):
+		return self._tables.get("actions")
 
 	def get(self, key):
 		return self._tables.get(key)
@@ -468,3 +475,18 @@ def test_auto_arm_rechecks_capturing_users_permission(arm_env, monkeypatch):
 	monkeypatch.setattr(jobs, "_authorized", lambda parent, user: False)
 	analyze._auto_arm_phase2("PS-1", _ctx())
 	assert not arm_env.start_calls and not arm_env.doc.saved
+
+
+def test_auto_arm_reads_a_tree_that_was_saved_to_a_file(arm_env, monkeypatch):
+	import optimus.line_profile.picker as picker_real
+
+	tree = {"function": "<root>", "children": [{"function": "bg_recheck_users", "children": []}]}
+	FakeFiles().install(monkeypatch).add(tree)
+	arm_env.doc = FakeDoc(actions=[types.SimpleNamespace(call_tree_json=marker(), call_tree_overflow_file=None)])
+	seen = []
+	monkeypatch.setattr(picker_real, "_build_tree_indented_candidates",
+		lambda trees: seen.append(trees) or arm_env.candidates)
+
+	analyze._auto_arm_phase2("PS-1", _ctx())
+
+	assert seen == [[tree]] and len(arm_env.start_calls) == 1

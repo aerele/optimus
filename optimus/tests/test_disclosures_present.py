@@ -12,7 +12,10 @@ import json
 import re
 from types import SimpleNamespace
 
+import pytest
+
 from optimus import renderer
+from optimus.call_tree_fit import fit_call_tree
 
 
 def _fake_doc(**fields):
@@ -65,62 +68,70 @@ def test_self_time_wall_clock_disclosure_present():
 	assert "wall-clock self-time" in html or "self-time is wall-clock" in html
 
 
-def test_frame_truncation_banner_renders_when_truncated():
-	"""When any action's call_tree_json is _truncated with captured/kept counts,
-	the Hot Frames banner must surface those numbers (else readers can't tell
-	their picture is partial)."""
-	truncated_tree = json.dumps({
-		"_truncated": True,
-		"_captured_frames": 850,
-		"_kept_frames": 300,
-		"function": "<root>",
-		"filename": "",
-		"lineno": 0,
-		"self_ms": 0,
-		"cumulative_ms": 1000,
-		"kind": "python",
-		"children": [
-			{
-				"function": "my_app.work.do",
-				"filename": "apps/my_app/work.py",
-				"lineno": 10,
-				"self_ms": 250,
-				"cumulative_ms": 800,
-				"kind": "python",
-				"children": [],
-			},
-		],
-	})
-	action_attrs = {
-		"event_type": "Request",
-		"action_label": "POST /api/method/do",
-		"http_method": "POST",
-		"path": "/api/method/do",
-		"duration_ms": 1000,
-		"queries_count": 0,
-		"query_time_ms": 0,
-		"slowest_query_ms": 0,
-		"call_tree_json": truncated_tree,
-		"recording_uuid": "r-1",
-	}
+def _fitted_tree(prefix):
+	"""A tree of 201 frames cut the way analyze cuts an oversized one; returns (json, kept)."""
+	def frame(function, ms, children=()):
+		return {
+			"function": function, "filename": "apps/my_app/work.py", "lineno": 10, "self_ms": 0,
+			"cumulative_ms": ms, "kind": "python", "children": list(children),
+		}
+
+	root = frame("<root>", 1000, [frame(f"{prefix}_{i}", 500 - i) for i in range(200)])
+	fitted, captured, kept = fit_call_tree(root, 4_000)
+	assert captured == 201 and 1 < kept < 201
+	return fitted, kept
+
+
+def _banner_text(files):
+	"""The Hot frames note of a report with one fitted tree per entry of ``files`` (its overflow file
+	URL, or None when the write failed), and the frames those trees keep."""
+	trees = [_fitted_tree(f"f{i}") for i in range(len(files))]
+	actions = [
+		SimpleNamespace(
+			event_type="Request", action_label=f"POST /api/method/do{i}", http_method="POST",
+			path=f"/api/method/do{i}", duration_ms=1000, queries_count=0, query_time_ms=0,
+			slowest_query_ms=0, call_tree_json=tree, call_tree_overflow_file=url, recording_uuid=f"r-{i}",
+		)
+		for i, ((tree, _kept), url) in enumerate(zip(trees, files, strict=True))
+	]
 	doc = _fake_doc(
-		actions=[SimpleNamespace(**action_attrs)],
+		actions=actions,
 		hot_frames_json=json.dumps([
-			{
-				"function": "my_app/work.py::do",
-				"total_ms": 800,
-				"occurrences": 1,
-				"distinct_actions": 1,
-				"action_refs": [0],
-			}
+			{"function": "my_app/work.py::do", "total_ms": 800, "occurrences": 1, "distinct_actions": 1,
+			 "action_refs": [0]}
 		]),
 		total_python_ms=800,
 		total_sql_ms=0,
 		total_duration_ms=1000,
 	)
 	html = renderer.render_raw(doc, recordings=[])
-	assert "captured" in html and "850" in html, "expected captured frame count in banner"
-	assert "300" in html and "top 300 by self-time" in html
+	note = re.search(r"<strong>Note:</strong>(.*?)</p>", html, re.DOTALL).group(1)
+	return " ".join(note.split()), sum(kept for _tree, kept in trees)
+
+
+_CUT = (
+	"The stored call trees of {actions} action(s) were too large and were cut to their slowest frames by "
+	"total time: {kept} of {captured} frames are kept. The hot frames here were counted before the cut."
+)
+
+
+def test_frame_truncation_banner_says_what_a_fitted_tree_kept():
+	"""Without it a reader cannot tell the call trees are partial."""
+	text, kept = _banner_text(["/private/files/a.json", "/private/files/b.json"])
+
+	assert text == _CUT.format(actions=2, kept=kept, captured=402) + (
+		" Each full tree was saved as a file on the Optimus Session."
+	)
+
+
+@pytest.mark.parametrize("files, attached", [
+	([None], ""),
+	(["/private/files/a.json", None], " Full trees saved as files on the Optimus Session: 1 of 2."),
+], ids=["write failed", "one of two"])
+def test_frame_truncation_banner_promises_only_the_files_that_exist(files, attached):
+	text, kept = _banner_text(files)
+
+	assert text == _CUT.format(actions=len(files), kept=kept, captured=201 * len(files)) + attached
 
 
 def test_slow_query_cap_banner_when_more_than_max_findings():

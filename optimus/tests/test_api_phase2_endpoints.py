@@ -5,6 +5,7 @@
 session and gated there; the run instruments the caller's own requests."""
 
 import datetime
+import json
 import sys
 import types
 from contextlib import nullcontext
@@ -12,8 +13,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from optimus import api
+from optimus import api, call_tree_store
 from optimus.line_profile.jobs import MAX_ATTEMPTS, runs_counted_by_limit
+from optimus.tests.call_tree_fakes import FakeFiles, marker
 from optimus.tests.gate_fakes import (
 	DOCNAME,
 	OWNER,
@@ -392,3 +394,136 @@ def test_oversized_picks_json_is_rejected_before_parsing(monkeypatch):
 	with pytest.raises(FakeValidationError):
 		api.start_line_profile_pass(SESSION_UUID, '[{"dotted_path":"app.fn","source":"' + "x" * 64000 + '"}]', auto_expand=False)
 	assert not seen.prepared and not seen.capture
+
+
+_OVERFLOWED_TREE = {"function": "<root>", "filename": "", "lineno": 0, "cumulative_ms": 700.0, "children": [{
+	"function": "looped_validate", "filename": "apps/ugly_code/ugly_code/python/common.py", "lineno": 6,
+	"self_ms": 500.0, "cumulative_ms": 700.0, "children": [],
+}]}
+
+
+def _picker_env(monkeypatch, content, *inline_trees):
+	"""A session with one action row that only points at the File that holds its tree, then one
+	row for each tree of ``inline_trees``."""
+	rows = [marker(), *(json.dumps(tree) for tree in inline_trees)]
+	actions = [SimpleNamespace(call_tree_json=row, call_tree_overflow_file=None) for row in rows]
+	doc = fake_session_doc(actions=actions)
+	install(monkeypatch, make_fake_frappe(sessions={SESSION_UUID: session_row()}, docs={DOCNAME: doc}))
+	monkeypatch.setattr(api, "_require_session_permission", lambda *a, **kw: DOCNAME)
+	FakeFiles().install(monkeypatch).add(content, docname=DOCNAME)
+
+
+def test_picker_offers_the_functions_of_an_overflowed_action(monkeypatch):
+	_picker_env(monkeypatch, _OVERFLOWED_TREE)
+
+	out = api.get_phase2_candidates(session_uuid=SESSION_UUID)
+
+	assert "ugly_code.python.common.looped_validate" in [c["dotted_path"] for c in out["candidates"]]
+	assert out["diagnostic"]["trees_parsed_ok"] == 1 and out["diagnostic"]["hint"] == ""
+
+
+def test_picker_says_when_the_saved_call_tree_cannot_be_read(monkeypatch):
+	_picker_env(monkeypatch, None)
+
+	out = api.get_phase2_candidates(session_uuid=SESSION_UUID)
+
+	assert out["candidates"] == [] and out["observations"] == []
+	assert out["diagnostic"]["trees_parsed_ok"] == 0
+	assert "saved call tree file of this session cannot be read" in out["diagnostic"]["hint"]
+	assert "new session" in out["diagnostic"]["hint"]
+
+
+def test_picker_says_when_the_saved_call_trees_are_too_large_to_load(monkeypatch):
+	_picker_env(monkeypatch, _OVERFLOWED_TREE)
+	monkeypatch.setattr(call_tree_store, "OVERFLOW_READ_BUDGET_BYTES", 0)
+
+	out = api.get_phase2_candidates(session_uuid=SESSION_UUID)
+
+	hint = out["diagnostic"]["hint"]
+	assert "too large together" in hint and "cannot be read" not in hint
+
+
+_FRAMEWORK_TREE = {"function": "<root>", "filename": "", "lineno": 0, "cumulative_ms": 700.0, "children": [{
+	"function": "savedocs", "filename": "apps/frappe/frappe/desk/form/save.py", "lineno": 1,
+	"self_ms": 500.0, "cumulative_ms": 700.0, "children": [],
+}]}
+
+
+def _picker_with_ignored_frames(monkeypatch, content):
+	"""The picker's answer when the only frames of the readable trees are on the Ignored Apps list."""
+	_picker_env(monkeypatch, content, _FRAMEWORK_TREE)
+	monkeypatch.setattr("optimus.settings.get_ignored_apps", lambda: ("frappe",))
+	out = api.get_phase2_candidates(session_uuid=SESSION_UUID)
+	assert out["candidates"] == [] and out["observations"] == []
+	assert out["diagnostic"]["ignored_apps_filtered"] == 1
+	return out["diagnostic"]["hint"]
+
+
+def test_picker_tells_of_an_unreadable_file_next_to_ignored_frames(monkeypatch):
+	hint = _picker_with_ignored_frames(monkeypatch, None)
+
+	assert "saved call tree file of this session cannot be read" in hint and "new session" in hint
+	assert "1 candidate frame(s)" in hint and "Ignored Apps" in hint and "keep at least one entry" in hint
+	assert "but all" not in hint  # the ignored frames are not the whole story
+
+
+def test_picker_tells_of_trees_over_the_budget_next_to_ignored_frames(monkeypatch):
+	monkeypatch.setattr(call_tree_store, "OVERFLOW_READ_BUDGET_BYTES", 0)
+
+	hint = _picker_with_ignored_frames(monkeypatch, _OVERFLOWED_TREE)
+
+	assert "too large together" in hint and "cannot be read" not in hint
+	assert "1 candidate frame(s)" in hint and "Ignored Apps" in hint and "keep at least one entry" in hint
+	assert "but all" not in hint
+
+
+def test_picker_blames_ignored_apps_alone_when_every_file_is_read(monkeypatch):
+	_picker_env(monkeypatch, _FRAMEWORK_TREE, _FRAMEWORK_TREE)
+	monkeypatch.setattr("optimus.settings.get_ignored_apps", lambda: ("frappe",))
+
+	out = api.get_phase2_candidates(session_uuid=SESSION_UUID)
+
+	assert out["diagnostic"]["hint"] == (
+		"Call trees loaded, but all 1 candidate frame(s) belong to apps on your Ignored Apps list, "
+		"so none are offered here. Remove that app from Optimus Settings › Ignored Apps (keep at "
+		"least one entry clearing the list restores the framework-app defaults), or type the "
+		"function you want below."
+	)
+
+
+@pytest.mark.parametrize(
+	"lost, hint",
+	[
+		(
+			{"unreadable": 1},
+			"The saved call tree file of this session cannot be read, so there is no function to offer. "
+			"Record the flow again in a new session, or type the function you want below.",
+		),
+		(
+			{"over_budget": 1},
+			"The saved call trees of this session are too large together to load, so there is no "
+			"function to offer. Type the function you want below.",
+		),
+	],
+	ids=["unreadable", "over-budget"],
+)
+def test_picker_does_not_name_ignored_apps_when_no_frame_was_ignored(lost, hint):
+	assert api._picker_empty_hint(2, 2, 1, 0, **lost) == hint
+
+
+@pytest.mark.parametrize("lost", [{"unreadable": 1}, {"over_budget": 1}], ids=["unreadable", "over-budget"])
+def test_picker_gives_no_hint_while_it_offers_a_function(lost):
+	assert api._picker_empty_hint(2, 2, 1, 5, ignored_apps_filtered=4, **lost) == ""
+
+
+def test_auto_expand_walks_an_overflowed_tree(monkeypatch):
+	_, doc, _seen = _env(monkeypatch)
+	doc.actions = [SimpleNamespace(call_tree_json=marker(), call_tree_overflow_file=None)]
+	FakeFiles().install(monkeypatch).add(_OVERFLOWED_TREE, docname=DOCNAME)
+	walked = []
+	monkeypatch.setattr(sys.modules["optimus.line_profile.picker"], "expand_hot_chain",
+		lambda trees, *a, **k: walked.append(trees) or [])
+
+	api.start_line_profile_pass(SESSION_UUID, '[{"dotted_path":"app.mod.fn","source":"curated"}]', auto_expand=True)
+
+	assert walked == [[_OVERFLOWED_TREE]]

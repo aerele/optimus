@@ -439,7 +439,7 @@ Background jobs spawned by the recording user's actions are automatically captur
 | Inline-analyze recording count (scheduler-disabled path) | 50 | `optimus_inline_analyze_limit` |
 | Frontend XHR entries per session | 1000 | (tail-preferring, hardcoded) |
 | Frontend Web Vitals entries per session | 200 | (tail-preferring, hardcoded) |
-| Call tree size per action before file overflow | 200 KB | (overflows to private File attachment) |
+| Call tree size per action before file overflow | 200 KB | A larger tree is cut to fit and stays in the report (long SQL text first, then the SQL entries, then the coldest Python frames). The full tree goes to a private File attachment. The report and line profiling read it back, up to 32 MB of saved trees for one report, export or run. The JSON export holds the shortened one |
 | Call tree hard-truncate ceiling | 16 MB | (last-resort sanity guard) |
 
 If a session hits the recordings cap, the analyze report shows a warning under `analyzer_warnings`. Subsequent recordings are silently dropped until the customer restarts.
@@ -876,7 +876,7 @@ On scheduler-disabled sites, analyze runs inline inside the stop request. A sess
 
 ### Call tree is huge and slows down the Optimus Session form load
 
-v0.5.0 caps `v5_aggregate_json` at 200 timeline entries + 500 XHR matches + 100 orphans with tail-preferring truncation. If you're still seeing slow form loads, check `analyzer_warnings` for the truncation count and the per-action `call_tree_json` field trees larger than 200 KB overflow to a private File attachment rather than inlining.
+v0.5.0 caps `v5_aggregate_json` at 200 timeline entries + 500 XHR matches + 100 orphans with tail-preferring truncation. If you're still seeing slow form loads, check `analyzer_warnings` for the truncation count and the per-action `call_tree_json` field trees larger than 200 KB are cut to fit the row. The full tree goes to a private File attachment that the report and line profiling read back.
 
 ---
 

@@ -508,6 +508,7 @@ def run_analyze(session_uuid: str, run_uuid: str, generation: str | None = None)
 
 def _compute_run(parent_docname: str, run_uuid: str):
 	"""Compute outside SQL locks. Missing Redis input is not a successful run."""
+	from optimus.call_tree_store import session_trees
 	from optimus.line_profile import capture
 	from optimus.line_profile.jobs import InputChanged, MissingInput
 
@@ -531,18 +532,7 @@ def _compute_run(parent_docname: str, run_uuid: str):
 	try:
 		with guard:
 			parent_session = frappe.get_doc("Optimus Session", parent_docname)
-			for action in (parent_session.actions or []):
-				raw_tree = getattr(action, "call_tree_json", None)
-				if not raw_tree:
-					continue
-				try:
-					tree = json.loads(raw_tree)
-				except (TypeError, ValueError):
-					continue
-				if isinstance(tree, dict) and "root" in tree:
-					tree = tree["root"]
-				if isinstance(tree, dict):
-					call_trees.append(tree)
+			call_trees, _unreadable, _over_budget = session_trees(parent_session)
 	except Exception:
 		# Historical sessions may lack call trees; classification still works.
 		call_trees = []

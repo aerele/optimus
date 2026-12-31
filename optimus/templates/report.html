@@ -2186,10 +2186,11 @@
       {# Sampled drill-down chain. Renders as a nested-call tree ending in red
          (terminal = deepest user-code frame). A finding that sits at a leaf
          user frame has no descent, so it falls back to its ancestry (the
-         nested call path that leads to it); only a truly top-level leaf keeps
-         the placeholder. #}
+         nested call path that leads to it); a top-level leaf gets a sentence
+         that says what the stored tree shows below it (drilldown_note). #}
       {% set _drilldown = (f.technical_detail or {}).get("drilldown_chain") if f.technical_detail else None %}
       {% set _drill_ancestry = (f.technical_detail or {}).get("drilldown_ancestry") if f.technical_detail else None %}
+      {% set _drill_note = (f.technical_detail or {}).get("drilldown_note") if f.technical_detail else None %}
       {% set _drill_root_fn = callsite.original_wrapper.function if callsite.original_wrapper else callsite.function %}
       {% if _drilldown %}
       <div class="chain">
@@ -2207,10 +2208,18 @@
         {{ chain_tree(_an_rows) }}
         <div class="chain-foot">nested call path to <code>{{ _drill_ancestry[-1].function }}</code></div>
       </div>
-      {% elif _drilldown is not none %}
+      {% elif _drill_note %}
       <div class="chain">
         {% if not _show_p2_chain %}<div class="chain-label">Drill-down</div>{% endif %}
-        <div class="chain-foot">no deeper user-code frame - <code>{{ _drill_root_fn }}</code> calls framework code directly. Check the N+1 Query or related findings for inner-loop details.</div>
+        <div class="chain-foot">
+          {%- if _drill_note == "left_out" -%}
+          some calls below <code>{{ _drill_root_fn }}</code> were left out of the stored call tree to keep it small, so deeper user code may be missing here.
+          {%- elif _drill_note == "elsewhere" -%}
+          the deeper user code below <code>{{ _drill_root_fn }}</code> is reached through framework code or is a smaller part of its time, so there is no single path to show.
+          {%- else -%}
+          no deeper user-code frame - <code>{{ _drill_root_fn }}</code> calls framework code directly. Check the N+1 Query or related findings for inner-loop details.
+          {%- endif -%}
+        </div>
       </div>
       {% endif %}
 
@@ -3552,14 +3561,7 @@
     {% if report_data.frame_truncation and report_data.frame_truncation.actions_affected > 0 %}
     <div class="warning-banner" style="background:#fff3cd; border-left:4px solid #f0ad4e; padding:10px 14px; margin:8px 0 14px; border-radius:4px;">
       <p class="small" style="margin:0;">
-        <strong>Note:</strong> this session captured
-        <strong>{{ report_data.frame_truncation.captured }}</strong>
-        call-tree frames across
-        {{ report_data.frame_truncation.actions_affected }}
-        action{{ "s" if report_data.frame_truncation.actions_affected != 1 else "" }};
-        only the top {{ report_data.frame_truncation.keep_limit }} by self-time
-        {{ "are" if report_data.frame_truncation.keep_limit != 1 else "is" }} shown.
-        Re-run with a longer profile budget or narrower time window to see the rest.
+        <strong>Note:</strong> {{ report_data.frame_truncation.note }}
       </p>
     </div>
     {% endif %}

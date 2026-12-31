@@ -14,7 +14,6 @@ shows only the Python hierarchy (queries live in their own sections).
 
 from __future__ import annotations
 
-import json
 import re
 
 # ``analyzers.base`` is a dependency-free leaf (stdlib only), so importing the
@@ -107,7 +106,7 @@ def _render_call_tree_node(node, parent_ms, depth=0, unlimited=False, breadcrumb
 	# tree "opens at" the user's code; collapse below it.
 	is_user = _ct_is_user_frame(node)
 	open_attr = " open" if breadcrumb else ""
-	meta_lineno = f":{lineno}" if lineno else ""
+	meta_lineno = f":{_e(lineno)}" if lineno else ""
 	pct_label = f" &middot; {pct:.0f}%" if parent_ms else ""
 	self_label = ""
 	if self_ms and cum_ms - self_ms > 1:
@@ -181,18 +180,35 @@ def _render_call_tree_node(node, parent_ms, depth=0, unlimited=False, breadcrumb
 	return "".join(out)
 
 
-def _render_one_call_tree(top, threshold_ms=DEFAULT_DISPLAY_THRESHOLD_MS):
+def _overflow_note(over_budget: bool) -> str:
+	"""Shown in place of a saved tree: its file cannot be read, or the read budget ran out."""
+	from frappe import _
+
+	if over_budget:
+		return _(
+			"The call tree of this action was not loaded because the saved call trees of this "
+			"session are too large together."
+		)
+	return _("The call tree of this action was saved to a file that can no longer be read.")
+
+
+def _render_one_call_tree(top, threshold_ms=DEFAULT_DISPLAY_THRESHOLD_MS, trees=None):
 	"""Render the ``<div class="call-tree">`` block for a single action dict
 	(``call_tree_json`` + ``duration_ms`` + ``action_label``). Returns the
 	tree HTML, or "" when the action has no renderable Python frames (empty
 	tree, or every root child is an ``[other]`` / ``<sql>`` synthetic node).
+	``trees`` reads a tree that was saved to a File; one it cannot give leaves a note.
 	"""
-	try:
-		tree = json.loads(top.get("call_tree_json") or "{}")
-	except Exception:
-		return ""
-	if not isinstance(tree, dict):
-		return ""
+	# Imported here: it imports frappe, which importing the renderer does not need.
+	from optimus.call_tree_store import CallTrees, is_overflow_marker
+
+	raw = top.get("call_tree_json")
+	trees = trees if trees is not None else CallTrees(None)
+	tree = trees.get(raw, top.get("call_tree_overflow_file"))
+	if tree is None:
+		if not is_overflow_marker(raw):
+			return ""
+		return f'<p class="small muted">{_e(_overflow_note(trees.over_budget(raw)))}</p>'
 	root_children = tree.get("children") or []
 	if not root_children:
 		return ""
@@ -217,13 +233,8 @@ def _render_one_call_tree(top, threshold_ms=DEFAULT_DISPLAY_THRESHOLD_MS):
 	return '<div class="call-tree">' + "".join(nodes) + '</div>'
 
 
-def _render_call_tree_panel(actions, threshold_ms=DEFAULT_DISPLAY_THRESHOLD_MS):
-	"""Render the call-tree panel for the top-N slowest actions (up to
-	``_CALL_TREE_MAX_ACTIONS``) that carry a ``call_tree_json``, each as its own
-	labeled sub-tree. Empty string when no action carries a renderable tree.
-	"""
-	if not actions:
-		return ""
+def _ranked_call_tree_actions(actions) -> list:
+	"""The actions the call-tree panel can show, slowest first."""
 	# Background jobs are excluded from the call tree: they get their own
 	# "RQ Jobs" section. A slow job's flat worker loop otherwise crowds out the
 	# request hierarchies this panel is meant to surface. event_type is
@@ -236,46 +247,72 @@ def _render_call_tree_panel(actions, threshold_ms=DEFAULT_DISPLAY_THRESHOLD_MS):
 		and a.get("call_tree_json")
 		and a.get("event_type") not in ("RQ Job", "Background Job")
 	]
-	if not candidates:
+	return sorted(candidates, key=lambda a: float(a.get("duration_ms") or 0), reverse=True)
+
+
+def _load_panel_trees(actions, trees) -> None:
+	"""Read the saved trees of the panel's actions before anything else asks for one, so the
+	read budget goes to the slowest actions."""
+	for action in _ranked_call_tree_actions(actions)[:_CALL_TREE_MAX_ACTIONS]:
+		trees.get(action.get("call_tree_json"), action.get("call_tree_overflow_file"))
+
+
+def _render_call_tree_panel(actions, threshold_ms=DEFAULT_DISPLAY_THRESHOLD_MS, trees=None):
+	"""Render the call-tree panel for the top-N slowest actions (up to
+	``_CALL_TREE_MAX_ACTIONS``) that carry a ``call_tree_json``, each as its own
+	labeled sub-tree. Empty string when no action carries a renderable tree.
+	"""
+	ranked = _ranked_call_tree_actions(actions or [])
+	if not ranked:
 		return ""
-	ranked = sorted(
-		candidates, key=lambda a: float(a.get("duration_ms") or 0), reverse=True
-	)
 
 	rendered = []  # (action_label, total_ms, tree_html) for actions that render
+	has_slowest = False  # "slowest" is only true when the first ranked action is in the panel
 	for top in ranked:
 		if len(rendered) >= _CALL_TREE_MAX_ACTIONS:
 			break
-		tree_html = _render_one_call_tree(top, threshold_ms=threshold_ms)
+		tree_html = _render_one_call_tree(top, threshold_ms=threshold_ms, trees=trees)
 		if not tree_html:
 			continue
+		has_slowest = has_slowest or top is ranked[0]
 		total_ms = float(top.get("duration_ms") or 0)
 		rendered.append((top.get("action_label") or "", total_ms, tree_html))
 
 	if not rendered:
 		return ""
 
+	# An entry can be a note that stands for a tree, so say how to read a tree only when one is shown.
+	shows_tree = any(tree_html.startswith('<div class="call-tree">') for _label, _ms, tree_html in rendered)
 	multi = len(rendered) > 1
 	if multi:
-		heading = "Call trees (top actions)"
-		tag = f"{len(rendered)} slowest"
+		heading = "Call trees (top actions)" if has_slowest else "Call trees"
+		tag = f"{len(rendered)} slowest" if has_slowest else f"{len(rendered)} actions"
+		counted = f"the {len(rendered)} slowest" if has_slowest else f"{len(rendered)}"
 		intro = (
-			"Hierarchical breakdown of where wall-clock time went inside the "
-			f"{len(rendered)} slowest actions. Each tree auto-opens down to your "
-			"app's first hot frame; click any frame to expand or collapse it. "
-			"Numbers are cumulative time (including children) and percentage of the "
-			"parent. Branches consuming &ge;50% of their parent are highlighted as hot."
+			"Hierarchical breakdown of where wall-clock time went inside "
+			f"{counted} actions."
+		)
+		how_to_read = (
+			" Each tree auto-opens down to your app's first hot frame; click any frame to "
+			"expand or collapse it. Numbers are cumulative time (including children) and "
+			"percentage of the parent. Branches consuming &ge;50% of their parent are "
+			"highlighted as hot."
 		)
 	else:
-		heading = "Call tree (top action)"
+		heading = "Call tree (top action)" if has_slowest else "Call tree"
 		tag = rendered[0][0]
+		which = "the slowest" if has_slowest else "this"
 		intro = (
-			"Hierarchical breakdown of where wall-clock time went inside the slowest "
-			"action. The tree auto-opens down to your app's first hot frame; click any "
-			"frame to expand or collapse it. Numbers are cumulative time (including "
-			"children) and percentage of the parent. Branches consuming &ge;50% of their "
-			"parent are highlighted as hot."
+			f"Hierarchical breakdown of where wall-clock time went inside {which} action."
 		)
+		how_to_read = (
+			" The tree auto-opens down to your app's first hot frame; click any frame to "
+			"expand or collapse it. Numbers are cumulative time (including children) and "
+			"percentage of the parent. Branches consuming &ge;50% of their parent are "
+			"highlighted as hot."
+		)
+	if shows_tree:
+		intro += how_to_read
 
 	parts = [
 		'<section class="section" id="call-tree">',
