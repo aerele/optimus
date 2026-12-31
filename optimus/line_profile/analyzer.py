@@ -580,7 +580,7 @@ def _persist_run(
 		raise ValueError("Line profiling result row is missing")
 
 	# Merge Hot Lines and recheck phase-1 findings.
-	persist.merge_phase2_findings(parent, result)
+	persist.merge_phase2_findings(parent, result, run_uuid)
 
 	parent.flags.ignore_validate_update_after_submit = True
 	from optimus.managed import save_session

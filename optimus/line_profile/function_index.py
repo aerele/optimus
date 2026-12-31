@@ -66,3 +66,11 @@ def _entry(fn: dict, run_uuid: str) -> dict | None:
 		"function_total_ms": round(sum(num(ln.get("total_ms")) for ln in lines), 2),
 		"invoked": any(num(ln.get("hits")) or num(ln.get("total_ms")) for ln in lines),
 	}
+
+
+def measured_paths(results) -> set:
+	"""dotted_path of each function that one run's results have timings for."""
+	if not isinstance(results, list):
+		return set()
+	entries = (_entry(fn, "") for fn in results)
+	return {entry["dotted_path"] for entry in entries if entry and entry["invoked"]}

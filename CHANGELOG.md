@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.249] - 2026-12-31
+
+### Fixed
+
+- Retrying the analysis of an old line profiling run no longer replaces or removes the Hot Line findings of a newer run. A Hot Line finding now shows the last recorded run that measured the function. An old run still adds findings for functions that no newer run measured. The severity check of the first findings now also follows the last recorded run.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

@@ -9,7 +9,7 @@ import json
 
 from optimus.analyzers.base import phase2_run_display_status
 from optimus.line_profile import recheck
-from optimus.line_profile.function_index import build_function_index
+from optimus.line_profile.function_index import build_function_index, measured_paths
 
 _TITLE_MAX = 140
 _ROW_FIELDS = ("finding_type", "severity", "estimated_impact_ms", "technical_detail_json")
@@ -17,15 +17,21 @@ _ROW_FIELDS = ("finding_type", "severity", "estimated_impact_ms", "technical_det
 BUDGET_WARNING_PREFIX = "Line profiling was time-budgeted"
 
 
-def merge_phase2_findings(parent, result) -> None:
-	"""Merge result.findings into parent.findings and recheck phase 1; the caller saves."""
+def merge_phase2_findings(parent, result, run_uuid: str | None = None) -> None:
+	"""Merge result.findings into parent.findings and recheck phase 1; the caller saves.
+
+	``run_uuid`` is the run that produced ``result``. An old run can be analyzed late (Retry Analyze), so it
+	leaves alone the Hot Lines of functions that a run recorded after it has measured.
+	"""
 	_clamp_titles(result.findings)
 	profiled = {
 		s.get("dotted_path")
 		for s in result.aggregate.get("phase2_functions", [])
 		if s.get("hot_lines")  # only functions that actually ran
 	}
-	_merge_hot_lines(parent, result.findings, profiled)
+	newer = _measured_after(parent, run_uuid)
+	findings = [f for f in result.findings if hot_line_key(f) not in newer]
+	_merge_hot_lines(parent, findings, profiled - newer)
 	try:
 		_recheck_phase1_rows(parent)
 	except Exception:
@@ -65,6 +71,18 @@ def plan_hot_line_merge(existing_keys: list, new_keys: list, profiled_keys: set)
 def hot_line_key(finding: dict) -> str | None:
 	"""The function dotted_path a Hot Line finding is about."""
 	return (recheck.load_detail(finding) or {}).get("dotted_path") or None
+
+
+def _measured_after(parent, run_uuid: str | None) -> set:
+	"""Functions that a run recorded after ``run_uuid`` has saved timings for."""
+	runs = sorted(parent.phase_2_runs or [], key=_run_time)  # as in the recheck; a tie keeps table order
+	position = next((i for i, child in enumerate(runs) if child.run_uuid == run_uuid), len(runs))
+	return {
+		path
+		for child in runs[position + 1 :]
+		if phase2_run_display_status(child) == "Ready"
+		for path in measured_paths(_loads(child.results_json))
+	}
 
 
 def _merge_hot_lines(parent, new_findings: list[dict], profiled: set) -> None:
@@ -120,8 +138,8 @@ def _recheck_phase1_rows(parent) -> None:
 
 
 def _run_time(child):
-	# A run still being saved has no ended_at yet; its start time keeps it the newest.
-	stamp = child.ended_at or getattr(child, "started_at", None)
+	# By start: a retried analysis ends late but still holds what was recorded back then.
+	stamp = getattr(child, "started_at", None) or child.ended_at
 	return (stamp is not None, stamp or 0)
 
 
