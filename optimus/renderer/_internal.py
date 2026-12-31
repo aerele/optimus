@@ -163,6 +163,7 @@ from optimus.renderer.call_tree_renderer import (
 	_ct_is_other_frame,
 	_ct_is_sql_leaf,
 	_ct_is_user_frame,
+	_load_panel_trees,
 	_render_call_tree_node,
 	_render_call_tree_panel,
 )
@@ -910,7 +911,13 @@ def render(
 	# callsite + an action_ref. Walks the action's pyinstrument tree from the
 	# finding's origin function down to the deepest user-code frame. Lets
 	# non-LLM users see the same actionable chain the AI narrative produces.
-	_attach_drilldown_chains(all_findings, actions, tracked_apps=tracked_apps)
+	# One reader per render, so a tree saved to a File is read once for the
+	# drill-down and the call-tree panel.
+	from optimus.call_tree_store import CallTrees
+
+	call_trees = CallTrees(getattr(session_doc, "name", None))
+	_load_panel_trees(actions, call_trees)
+	_attach_drilldown_chains(all_findings, actions, tracked_apps=tracked_apps, trees=call_trees)
 	# Pin a Slow Hot Path card to the exact hot line inside its deepest user
 	# frame, using the related N+1 / slow-query finding's callsite. A hot path
 	# whose time is in DB calls otherwise shows only the function signature or a
@@ -1043,6 +1050,7 @@ def render(
 	call_tree_html = _render_call_tree_panel(
 		list(actions) + list(actions_framework),
 		threshold_ms=_large_duration_threshold_ms,
+		trees=call_trees,
 	)
 	# B.DI2 aggregate frame-truncation across actions so the Hot Frames
 	# banner can say how much the stored call trees kept without making
@@ -1885,9 +1893,9 @@ def _frame_truncation_note(captured: int, kept: int, affected: int, full_trees: 
 		"total time: {1} of {2} frames are kept. The hot frames here were counted before the cut."
 	).format(affected, kept, captured)
 	if full_trees == affected:
-		return note + " " + _("Each full tree is attached to the Optimus Session as a file.")
+		return note + " " + _("Each full tree was saved as a file on the Optimus Session.")
 	if full_trees:
-		return note + " " + _("Full trees attached to the Optimus Session as files: {0} of {1}.").format(
+		return note + " " + _("Full trees saved as files on the Optimus Session: {0} of {1}.").format(
 			full_trees, affected
 		)
 	return note

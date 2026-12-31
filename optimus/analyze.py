@@ -811,19 +811,9 @@ def _arm_phase2(docname: str, context) -> None:
 
 	# Recommended hot paths, derived from the persisted call trees (same
 	# candidate builder the picker uses).
-	trees: list = []
-	for action in (doc.get("actions") or []):
-		raw = getattr(action, "call_tree_json", None)
-		if not raw:
-			continue
-		try:
-			tree = json.loads(raw)
-		except (TypeError, ValueError):
-			continue
-		if isinstance(tree, dict) and "root" in tree:
-			tree = tree["root"]
-		trees.append(tree)
+	from optimus.call_tree_store import session_trees
 
+	trees, _unreadable, _over_budget = session_trees(doc)
 	candidates = _lp_picker._build_tree_indented_candidates(trees)
 	# Don't auto-arm Ignored-App functions (same filter as the picker).
 	from optimus.settings import get_ignored_apps
@@ -2427,13 +2417,14 @@ def _persist(
 		file_doc.insert(ignore_permissions=True)
 		return file_doc.file_url
 
-	for action in context.actions:
+	# Counted from 1, like the action rows' idx.
+	for idx, action in enumerate(context.actions, 1):
 		tree_json = action.get("call_tree_json")
 		if not tree_json:
 			continue
 		new_json, overflow_url = _apply_overflow_or_pass(
 			tree_json,
-			action_idx=action.get("idx", 0),
+			action_idx=idx,
 			docname=docname,
 			write_file=_writer,
 			warnings_sink=context.warnings,

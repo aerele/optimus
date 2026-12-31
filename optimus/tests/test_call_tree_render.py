@@ -9,6 +9,8 @@ down to the first user-app frame and multi-action panel layout.
 import json
 import re
 
+import pytest
+
 from optimus import renderer
 
 
@@ -185,26 +187,32 @@ def test_slow_job_does_not_steal_a_top_n_slot():
 	assert panel.count('class="call-tree-action"') == 3
 
 
+def test_the_line_number_of_a_frame_is_escaped():
+	html = renderer._render_call_tree_node(_node("fn", "a.py", 5, lineno="<b>"), parent_ms=5)
+
+	assert "<b>" not in html and ":&lt;b&gt;" in html
+
+
 def _marker_action(**marker):
 	return {"call_tree_json": json.dumps({"_overflow": True, **marker}), "duration_ms": 1600,
 		"action_label": "Submit Sales Invoice"}
 
 
-def test_an_overflow_marker_names_the_attached_file():
-	# An earlier version stored only this pointer for a large tree.
+def test_an_unreadable_overflow_marker_shows_a_note_without_its_path():
+	# Sessions analyzed before 0.12.207 store only this pointer for a large tree.
 	action = _marker_action(url="/private/files/tree<b>_action_0.json")
 
 	html = renderer._render_call_tree_panel([action])
 
-	assert "too large to store" in html and "Submit Sales Invoice" in html
-	assert "tree&lt;b&gt;_action_0.json" in html and "<b>" not in html
+	assert "saved to a file that can no longer be read" in html and "Submit Sales Invoice" in html
+	assert "tree&lt;b&gt;" not in html and "<b>" not in html
 	assert "/private/files" not in html and "<a " not in html
 
 
-def test_an_overflow_marker_without_a_url_still_says_where_the_tree_is():
+def test_an_overflow_marker_without_a_url_shows_the_note():
 	html = renderer._render_call_tree_panel([_marker_action()])
 
-	assert "attached to the Optimus Session as a JSON file." in html
+	assert "saved to a file that can no longer be read" in html
 
 
 def test_drilldown_chain_strips_doctype_suffix():
@@ -237,3 +245,74 @@ def test_drilldown_chain_skips_other_frames():
 	)
 	fns = [c["function"] for c in chain]
 	assert not any("[other" in f for f in fns), f"chain leaked [other]: {fns}"
+
+
+def _unreadable_slowest():
+	return {**_marker_action(url="/private/files/gone.json"), "duration_ms": 9000, "action_label": "slowest_one"}
+
+
+def test_an_unreadable_slowest_action_keeps_its_place_and_says_so():
+	html = renderer._render_call_tree_panel([_act("second", 400), _unreadable_slowest()])
+
+	assert "saved to a file that can no longer be read" in html
+	assert html.index("slowest_one") < html.index("second")  # it stays first in the ranking
+	assert "inside the slowest action." not in html and "2 slowest" in html
+
+
+def test_the_slowest_wording_is_dropped_when_the_slowest_action_is_not_shown():
+	empty = {**_act("empty_slowest", 9000), "call_tree_json": json.dumps({"children": []})}
+
+	one = renderer._render_call_tree_panel([empty, _act("second", 400)])
+	two = renderer._render_call_tree_panel([empty, _act("second", 400), _act("third", 300)])
+
+	assert "second" in one and "slowest" not in one and "top action" not in one
+	assert "third" in two and "slowest" not in two and "top actions" not in two
+
+
+def test_an_overflow_marker_with_a_readable_file_renders_its_tree(monkeypatch):
+	from optimus.call_tree_store import CallTrees
+	from optimus.tests.call_tree_fakes import FakeFiles, marker
+	from optimus.tests.gate_fakes import DOCNAME
+
+	files = FakeFiles().install(monkeypatch)
+	files.add({"function": "<root>", "cumulative_ms": 100, "children": [_tree()]})
+	action = {"call_tree_json": marker(), "duration_ms": 100, "action_label": "Submit Sales Invoice"}
+
+	html = renderer._render_call_tree_panel([action], trees=CallTrees(DOCNAME))
+
+	assert "looped_validate" in html and "can no longer be read" not in html
+
+
+def test_a_tree_left_unread_by_the_budget_says_so(monkeypatch):
+	from optimus import call_tree_store
+	from optimus.tests.call_tree_fakes import FakeFiles, marker
+	from optimus.tests.gate_fakes import DOCNAME
+
+	files = FakeFiles().install(monkeypatch)
+	files.add({"function": "<root>", "cumulative_ms": 100, "children": [_tree()]})
+	monkeypatch.setattr(call_tree_store, "OVERFLOW_READ_BUDGET_BYTES", 0)
+	action = {"call_tree_json": marker(), "duration_ms": 100, "action_label": "Submit Sales Invoice"}
+
+	html = renderer._render_call_tree_panel([action], trees=call_tree_store.CallTrees(DOCNAME))
+
+	assert "saved call trees of this session are too large together" in html
+	assert "can no longer be read" not in html
+
+
+_TREE_HELP = ("auto-opens", "click any", "cumulative time", "highlighted as hot")
+
+
+@pytest.mark.parametrize("notes", [1, 2])
+def test_the_intro_does_not_describe_a_tree_when_the_panel_holds_only_notes(notes):
+	actions = [{**_unreadable_slowest(), "action_label": f"act_{i}"} for i in range(notes)]
+
+	html = renderer._render_call_tree_panel(actions)
+
+	assert "Hierarchical breakdown of where wall-clock time went inside" in html
+	assert not [words for words in _TREE_HELP if words in html]
+
+
+def test_the_intro_describes_the_tree_when_one_is_shown_next_to_a_note():
+	html = renderer._render_call_tree_panel([_act("second", 400), _unreadable_slowest()])
+
+	assert all(words in html for words in _TREE_HELP)

@@ -9,8 +9,11 @@ The rendered HTML must contain a Drill-down block that walks one or two
 user-code frames below and stops at the framework boundary.
 """
 
+import importlib.util
 import json
 import types
+
+import pytest
 
 
 def _tree_for_screenshot():
@@ -458,3 +461,268 @@ def test_card_order_is_recheck_then_hint_then_drilldown():
 	hint = src.index("<strong>Hint:</strong>")
 	chain = src.index('<div class="chain-label">Drill-down</div>')
 	assert recheck < hint < chain
+
+
+def _realistic_tree():
+	"""The product's own reconcile/prune/cap over one save that runs 450 different queries."""
+	from optimus.analyzers import call_tree
+
+	columns = ", ".join(f"`tabSales Invoice Item`.`some_custom_column_{i}`" for i in range(20))
+	calls = [{
+		"duration": 3.0,
+		"normalized_query": f"SELECT {columns} FROM `tabDoctype {i}` WHERE `name` = ?",
+		"stack": [
+			{"function": "looped_validate", "filename": "apps/ugly_code/ugly_code/python/common.py", "lineno": 6},
+			{"function": "_run_validations", "filename": "apps/ugly_code/ugly_code/python/common.py", "lineno": 15},
+		],
+	} for i in range(450)]
+	tree = _tree_for_screenshot()
+	for call in calls:
+		point, partial = call_tree._find_graft_point(tree, call["stack"])
+		point["children"].append(call_tree._make_sql_leaf(call, partial))
+	call_tree._coalesce_sql_siblings(tree)
+	call_tree._prune(tree, 1199, call_tree.DEFAULT_PRUNE_THRESHOLD_PCT)
+	return call_tree._soft_cap_nodes(tree, call_tree.DEFAULT_TREE_NODE_CAP)
+
+
+def _render_overflowed(monkeypatch, row, content, overflow_file=None):
+	"""A report for one Slow Hot Path finding on an action whose row holds ``row`` and whose
+	saved File holds ``content`` (None: the file is gone)."""
+	from optimus import renderer
+	from optimus.tests.call_tree_fakes import URL, FakeFiles
+
+	files = FakeFiles().install(monkeypatch)
+	files.add(content, docname="PS-dd")
+	action = _action("POST savedocs", "r0", 1199, {})
+	action.call_tree_json = row
+	action.call_tree_overflow_file = overflow_file and URL
+	finding = _finding("apps/ugly_code/ugly_code/python/common.py", "looped_validate", 6)
+	html = renderer.render_raw(_doc([action], [finding]), recordings=[])
+	return html, files
+
+
+def _drilldown_block(html):
+	start = html.find('chain-label">Drill-down')
+	return html[start:html.find("chain-foot", start)] if start >= 0 else ""
+
+
+class TestOverflowedCallTree:
+	def test_control_the_same_tree_inline_renders(self, monkeypatch):
+		raw = json.dumps(_realistic_tree())
+		assert len(raw) > 200_000
+		html, files = _render_overflowed(monkeypatch, raw, None)
+
+		assert 'id="call-tree"' in html and "no deeper user-code frame" not in html
+		assert files.lookups == 0
+
+	def test_report_shows_the_call_tree_of_an_overflowed_action(self, monkeypatch):
+		from optimus.tests.call_tree_fakes import marker
+
+		html, files = _render_overflowed(monkeypatch, marker(), json.dumps(_realistic_tree()))
+
+		assert 'id="call-tree"' in html and "looped_validate" in html
+		assert "can no longer be read" not in html
+		assert len(files.reads) == 1  # the panel and the drill-down share one read
+
+	def test_report_does_not_claim_there_is_no_deeper_user_code(self, monkeypatch):
+		from optimus.tests.call_tree_fakes import marker
+
+		html, _files = _render_overflowed(monkeypatch, marker(), json.dumps(_realistic_tree()))
+
+		assert "no deeper user-code frame" not in html
+		assert 'class="ct-step">_run_validations:15</span>' in _drilldown_block(html)
+
+	def test_a_function_cut_from_the_fitted_tree_still_shows_its_call_path(self, monkeypatch):
+		tree = _tree_with_a_cold_finding()
+		row = _fitted(tree)
+		assert "looped_validate" not in row  # cut from the row
+
+		html, _files = _render_overflowed(monkeypatch, row, json.dumps(tree), overflow_file=True)
+
+		assert 'class="ct-step">_run_validations:15</span>' in _drilldown_block(html)
+		assert "no deeper user-code frame" not in html
+
+	def test_an_unreadable_file_makes_no_claim_for_a_pointer_row(self, monkeypatch):
+		from optimus.tests.call_tree_fakes import marker
+
+		html, _files = _render_overflowed(monkeypatch, marker(), None)
+
+		assert "no deeper user-code frame" not in html and "Drill-down" not in html
+		assert "saved to a file that can no longer be read" in html
+
+	@pytest.mark.parametrize("content", [
+		{"function": "<root>", "children": "x"},
+		{"function": "<root>", "cumulative_ms": 689, "children": [{
+			"function": "looped_validate", "filename": "apps/ugly_code/ugly_code/python/common.py",
+			"lineno": "<img src=x onerror=alert(1)>", "cumulative_ms": 689, "children": [],
+		}]},
+		{"function": "<root>", "cumulative_ms": 689, "children": [{
+			"function": "looped_validate\ud800", "filename": "apps/ugly_code/ugly_code/python/common.py",
+			"lineno": 6, "cumulative_ms": 689, "children": [],
+		}]},
+		{},
+		{"error": "not a call tree"},
+	], ids=["children-not-a-list", "markup-lineno", "lone-surrogate", "empty-object", "no-tree-keys"])
+	def test_a_bad_file_never_fails_the_report_or_reaches_it(self, monkeypatch, content):
+		from optimus.tests.call_tree_fakes import marker
+
+		html, files = _render_overflowed(monkeypatch, marker(), content)
+
+		assert "saved to a file that can no longer be read" in html
+		assert "<img src=x" not in html and "no deeper user-code frame" not in html
+		assert len(files.logged) == 1
+		html.encode("utf-8")  # analyze writes the report as UTF-8
+
+	def test_the_read_budget_goes_to_the_slowest_action_before_the_drill_down(self, monkeypatch):
+		from optimus import call_tree_store, renderer
+		from optimus.tests.call_tree_fakes import FakeFiles, marker
+
+		urls = ["/private/files/fast.json", "/private/files/slow.json"]
+		content = json.dumps(_tree_for_screenshot())
+		files = FakeFiles().install(monkeypatch)
+		actions = []
+		for url, label, duration_ms in zip(urls, ["Fast save", "Slow save"], [700, 9000], strict=True):
+			files.add(content, url, docname="PS-dd")
+			action = _action(label, label, duration_ms, {})
+			action.call_tree_json = marker(url)
+			actions.append(action)
+		monkeypatch.setattr(call_tree_store, "OVERFLOW_READ_BUDGET_BYTES", len(content))
+		# The finding is on the fast action, which the drill-down would otherwise read first.
+		finding = _finding("apps/ugly_code/ugly_code/python/common.py", "looped_validate", 6)
+
+		html = renderer.render_raw(_doc(actions, [finding]), recordings=[])
+
+		assert [files.rows[name]["file_url"] for name in files.reads] == [urls[1]]
+		assert "too large together" in html and "can no longer be read" not in html
+
+	def test_an_unreadable_file_makes_no_claim_for_a_cut_tree(self, monkeypatch):
+		row = _fitted(_tree_with_a_cold_finding())
+
+		html, _files = _render_overflowed(monkeypatch, row, None, overflow_file=True)
+
+		assert "no deeper user-code frame" not in html and "Drill-down" not in html
+		assert 'id="call-tree"' in html  # the cut tree is still shown
+
+
+def _tree_with_a_cold_finding():
+	"""A tree too large for its row in which the finding's own frames are the coldest."""
+	tree = _tree_for_screenshot()
+	cold = tree["children"][0]
+	cold["cumulative_ms"] = 1.0
+	cold["children"][0]["cumulative_ms"] = 0.9
+	cold["children"][0]["children"][0]["cumulative_ms"] = 0.8
+	cold["children"][0]["children"][0]["children"] = []
+	tree["children"] += [{
+		"function": f"hot_{i}", "filename": "apps/ugly_code/ugly_code/python/hot.py", "lineno": i + 1,
+		"self_ms": 100.0, "cumulative_ms": 100.0, "children": [],
+	} for i in range(2000)]
+	return tree
+
+
+def _fitted(tree):
+	"""The row analyze stores for ``tree`` when it is too large for it."""
+	from optimus import analyze
+
+	row, url = analyze._apply_overflow_or_pass(json.dumps(tree), 1, "PS-dd", write_file=lambda name, content: name)
+	assert url and json.loads(row)["_truncated"]
+	return row
+
+
+def _sql_leaf():
+	from optimus.analyzers import call_tree
+
+	return call_tree._make_sql_leaf(
+		{
+			"duration": 600.0,
+			"normalized_query": "SELECT ?",
+			"stack": [{"function": "looped_validate", "filename": "apps/ugly_code/ugly_code/python/common.py", "lineno": 6}],
+		},
+		False,
+	)
+
+
+def _profile_of_a_sleeping_call(tmp_path):
+	"""``(path, tree)``: a module in ``tmp_path`` and the tree a real profile of it gives."""
+	pytest.importorskip("pyinstrument")
+	from pyinstrument import Profiler
+
+	from optimus.analyzers import call_tree
+
+	path = tmp_path / "gateway.py"
+	path.write_text(
+		"import time\n\n\ndef slow_save():\n\twait_for_gateway()\n\n\n"
+		"def wait_for_gateway():\n\ttime.sleep(0.05)\n"
+	)
+	spec = importlib.util.spec_from_file_location("gateway", path)
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	profiler = Profiler(interval=0.001)
+	profiler.start()
+	module.slow_save()
+	profiler.stop()
+	return str(path), call_tree.reconcile(profiler.last_session, [], 50)
+
+
+class TestRetargetNeedsASourceLocation:
+	_COMMON = "apps/ugly_code/ugly_code/python/common.py"
+
+	def _retargeted(self, *chain):
+		from optimus.renderer.finding_enrichment import _retarget_phase1_callsites_to_drilldown_leaf
+
+		callsite = {"filename": self._COMMON, "lineno": 6, "function": "looped_validate"}
+		detail = {"callsite": dict(callsite), "drilldown_chain": [dict(row) for row in chain]}
+		_retarget_phase1_callsites_to_drilldown_leaf([{"finding_type": "Slow Hot Path", "technical_detail": detail}])
+		assert detail["drilldown_chain"] == list(chain)  # the drill-down is left as it was
+		return callsite, detail["callsite"]
+
+	@pytest.mark.parametrize("parents", [0, 1], ids=["sql-is-the-only-step", "sql-under-a-user-frame"])
+	def test_an_sql_leaf_never_takes_the_callsite(self, parents):
+		sql = {"filename": f"{self._COMMON}:6", "lineno": 0, "function": "<sql>"}
+		step = {"filename": self._COMMON, "lineno": 15, "function": "_run_validations"}
+
+		before, after = self._retargeted(*[step] * parents, sql)
+
+		assert after == before
+
+	@pytest.mark.parametrize("lineno", [None, 0, -3])
+	def test_a_leaf_without_a_line_never_takes_the_callsite(self, lineno):
+		before, after = self._retargeted({"filename": self._COMMON, "lineno": lineno, "function": "helper"})
+
+		assert after == before
+
+	def test_control_a_leaf_with_a_line_takes_the_callsite(self):
+		_before, after = self._retargeted({"filename": self._COMMON, "lineno": 15, "function": "helper"})
+
+		assert (after["lineno"], after["function"]) == (15, "helper")
+
+	def test_a_built_in_call_takes_the_callsite_to_its_line_in_the_parent(self, monkeypatch, tmp_path):
+		from optimus.renderer import source
+		from optimus.renderer.finding_enrichment import (
+			_retarget_phase1_callsites_to_drilldown_leaf,
+			_walk_drilldown_chain,
+		)
+
+		# pyinstrument records a C built-in with the filename "<built-in>" and line 0.
+		path, tree = _profile_of_a_sleeping_call(tmp_path)
+		monkeypatch.setattr(source, "_path_within_bench", lambda _path: True)
+		callsite = {"filename": path, "lineno": 4, "function": "slow_save"}
+		chain = _walk_drilldown_chain(tree, callsite)
+		assert [(row["function"], row["lineno"]) for row in chain] == [("wait_for_gateway", 8), ("sleep", 0)]
+		assert chain[-1]["filename"] == "<built-in>"
+		detail = {"callsite": callsite, "drilldown_chain": chain}
+
+		_retarget_phase1_callsites_to_drilldown_leaf([{"finding_type": "Slow Hot Path", "technical_detail": detail}])
+
+		after = detail["callsite"]
+		assert (after["lineno"], after["function"]) == (9, "wait_for_gateway")
+		assert "time.sleep(0.05)" in [line["content"].strip() for line in after["source_snippet"]]
+
+	def test_the_report_keeps_the_callsite_when_the_hottest_child_is_a_query(self, monkeypatch):
+		from optimus.tests.call_tree_fakes import marker
+
+		tree = _tree_for_screenshot()
+		tree["children"][0]["children"] = [_sql_leaf()]
+
+		html, _files = _render_overflowed(monkeypatch, marker(), json.dumps(tree))
+
+		assert "common.py:6 &middot; looped_validate" in html
