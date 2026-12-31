@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.266] - 2026-12-31
+
+### Fixed
+
+- A finding's drill-down no longer says that a function "calls framework code directly" when calls below it were left out of the stored call tree. It now says that calls were left out.
+
+---
+
 ## [0.12.243] - 2026-12-31
 
 ### Fixed

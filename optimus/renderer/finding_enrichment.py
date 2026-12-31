@@ -459,6 +459,61 @@ def _walk_ancestor_chain(
 	return rows
 
 
+def _deeper_code_note(
+	tree: dict,
+	callsite: dict,
+	tracked_apps: tuple[str, ...] = (),
+	installed_apps: frozenset[str] | None = None,
+) -> str | None:
+	"""What ``tree`` shows below a finding's function when there is no chain to draw.
+
+	``"elsewhere"``: deeper user code is in the tree, but not on the path the chain follows.
+	``"left_out"``: a summary node says that calls below the function were removed.
+	``"none"``: no deeper user code. ``None``: the tree cannot tell.
+	"""
+	from optimus.analyzers.base import is_framework_callsite
+	from optimus.analyzers.call_tree import _same_file
+	from optimus.renderer.call_tree_renderer import _ct_is_other_frame
+
+	function = _strip_doctype_suffix(callsite.get("function") or "")
+	below, stack = [], [tree]
+	found = False
+	while stack:
+		node = stack.pop()
+		if not isinstance(node, dict):
+			continue
+		# The whole path, not the basename: another app's function must not answer for this one.
+		if node.get("function") == function and (not callsite.get("filename") or _same_file(node, callsite)):
+			found = True
+			below.extend(_child_list(node))
+		else:
+			stack.extend(_child_list(node))
+	if not found:
+		return None
+
+	left_out = False
+	while below:
+		node = below.pop()
+		if not isinstance(node, dict) or node.get("kind") == "sql":
+			continue
+		if _ct_is_other_frame(node.get("function")):
+			left_out = True
+		elif node.get("filename") and not is_framework_callsite(
+			node["filename"], tracked_apps=tracked_apps or None, installed_apps=installed_apps
+		):
+			return "elsewhere"
+		below.extend(_child_list(node))
+	if left_out:
+		return "left_out"
+	# A flat tree of an older version was cut without a summary node under each function.
+	return None if tree.get("_truncated") else "none"
+
+
+def _child_list(node: dict) -> list:
+	children = node.get("children")
+	return children if isinstance(children, list) else []
+
+
 def _attach_drilldown_chains(findings, actions, tracked_apps: tuple[str, ...] = (), trees=None) -> None:
 	"""Attach a ``drilldown_chain`` to each finding's ``technical_detail``,
 	mutating findings in place. Each action's tree is read once (cached), so
@@ -481,6 +536,9 @@ def _attach_drilldown_chains(findings, actions, tracked_apps: tuple[str, ...] = 
 		except (TypeError, ValueError):
 			continue
 
+	from optimus.analyzers.base import installed_apps_allowlist
+
+	installed_apps = installed_apps_allowlist()
 	tree_cache: dict[int, dict | None] = {}
 	for finding in findings:
 		detail = finding.get("technical_detail") or {}
@@ -504,14 +562,17 @@ def _attach_drilldown_chains(findings, actions, tracked_apps: tuple[str, ...] = 
 			continue
 		chain = _walk_drilldown_chain(tree, callsite, tracked_apps=tracked_apps)
 		ancestry = [] if chain else _walk_ancestor_chain(tree, callsite, tracked_apps=tracked_apps)
-		# A tree cut to fit may have lost the frames this finding needs, so make no claim.
+		if not chain and not ancestry:
+			note = _deeper_code_note(tree, callsite, tracked_apps, installed_apps)
+			if note:
+				detail["drilldown_note"] = note
+				finding["technical_detail"] = detail
+		# A tree cut to fit may have lost the frames this finding needs, so attach no chain.
 		if not chain and not ancestry and tree.get("_truncated"):
 			continue
-		# v0.7.x: always attach the chain even empty. The template
-		# distinguishes "key absent" (no callsite/action/tree, never
-		# attempted) from "empty list" (attempted but no eligible
-		# user-code descendants) to decide whether to render a "no
-		# deeper user-code frame" placeholder in place of the chain.
+		# v0.7.x: always attach the chain even empty: "key absent" means never
+		# attempted, "empty list" means no eligible user-code descendants. What the
+		# card says in place of an empty chain comes from ``drilldown_note``.
 		detail["drilldown_chain"] = chain
 		# When the finding sits at a leaf user frame (nothing to drill into
 		# below it), it may still live inside a nested call path. Attach that

@@ -407,6 +407,11 @@ class TestDrilldownHeadingWithBothBlocks:
 			action_ref="0", technical_detail_json=json.dumps(detail), llm_fix_json=None,
 		)
 		tree = _tree_for_screenshot() if with_tree else None
+		if tree:
+			tree["children"].append({
+				"function": "leaf_at_the_top", "filename": "apps/ugly_code/ugly_code/python/common.py",
+				"lineno": 1, "self_ms": 5.0, "cumulative_ms": 5.0, "children": [],
+			})
 		doc = _doc(actions=[_action("POST /x", "r0", 689, tree)], findings=[f])
 		return renderer.render_raw(doc, recordings=[])
 
@@ -439,14 +444,14 @@ class TestDrilldownHeadingWithBothBlocks:
 		assert html.find("deepest line is where") < html.find("walked through")
 
 	def test_neither_block_keeps_single_placeholder_heading(self):
-		html = self._render("not_in_tree", 1)
+		html = self._render("leaf_at_the_top", 1)
 		assert html.count(self.LABEL) == 1
 		assert "no deeper user-code frame" in html
 		assert "deepest line is where" not in html
 		assert "Call chain" not in html
 
 	def test_line_profiling_chain_with_placeholder_keeps_one_heading(self):
-		html = self._render("not_in_tree", 1, call_chain=self.CHAIN)
+		html = self._render("leaf_at_the_top", 1, call_chain=self.CHAIN)
 		assert html.count(self.LABEL) == 1
 		assert html.find(self.LABEL) < html.find("deepest line is where")
 		assert "no deeper user-code frame" in html
