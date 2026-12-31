@@ -125,6 +125,19 @@ def test_stored_janitor_snapshot_and_cap_sentences_are_translatable_and_hint_by_
 	assert "click Retry Analyze" not in cap_v and "ASK-OWNER" in cap_v and "RETRY-HINT" not in cap_v
 
 
+def test_the_form_shows_the_interrupted_reason_with_the_retry_hint():
+	# The stored sentence comes from analyze, so the form's copy of it cannot drift.
+	warning = analyze.INTERRUPTED_WARNING
+	[[[actor, _]], [[viewer, _]]] = _intros(
+		{"status": "Failed", "warnings": warning, "can_act": True},
+		{"status": "Failed", "warnings": warning, "can_act": False},
+	)
+	# The form leaves the Retry step to its hint, which depends on who is looking.
+	reason = warning.removesuffix(", then click Retry Analyze.") + "."
+	assert _shown_text(actor) == reason + " RETRY-HINT"
+	assert _shown_text(viewer) == reason + " ASK-OWNER"
+
+
 @pytest.mark.parametrize(
 	"case",
 	[

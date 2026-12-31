@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.235] - 2026-12-31
+
+### Fixed
+
+- When the web server stops a long analysis on a site with the scheduler disabled, the session is now marked Failed with the reason. Enable the scheduler, then click Retry Analyze. Before, it stayed in Analyzing and could not be used.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

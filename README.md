@@ -874,6 +874,8 @@ Stop now also ends a session that timed out after 10 minutes of inactivity: it s
 
 On scheduler-disabled sites, analyze runs inline inside the stop request. A session with many recordings can take 10–30 seconds; the widget shows "Stopping…" the whole time. If it exceeds ~60 seconds, gunicorn's request timeout is at risk lower `optimus_inline_analyze_limit` in site_config or re-enable the scheduler.
 
+When gunicorn's sync worker stops a request that is over its time limit, the session is marked **Failed** with the reason. Enable the scheduler (`bench enable-scheduler`), then click **Retry Analyze**; with the scheduler still disabled, the retry runs inside a request again and can be stopped again. gunicorn kills the process about a second after it interrupts it, and a long database call can delay the interrupt past that. In that case, or when the process is killed at once, for example for lack of memory, the session stays in Analyzing until the scheduler is enabled; the cleanup job then marks it Failed.
+
 ### Call tree is huge and slows down the Optimus Session form load
 
 v0.5.0 caps `v5_aggregate_json` at 200 timeline entries + 500 XHR matches + 100 orphans with tail-preferring truncation. If you're still seeing slow form loads, check `analyzer_warnings` for the truncation count and the per-action `call_tree_json` field trees larger than 200 KB overflow to a private File attachment rather than inlining.

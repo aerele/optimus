@@ -1328,6 +1328,7 @@ function render_phase2_progress(frm) {
 const _ANALYZE_FAILED = /^Analysis failed \(([\p{L}\p{N}_]{1,80})\)\. Details are in the Error Log under 'optimus ai analyze'\.$/u;
 const _ANALYZE_CAP = /^Scheduler is disabled and this session has (\d+) recordings, exceeding the inline analyze cap of (\d+)\. Re-enable the scheduler \(bench enable-scheduler\) and click Retry Analyze on this session's form view\.$/;
 const _JANITOR_TIMEOUT = "Analyze job timed out, crashed, or its analyze heartbeat lapsed (the optimus log names a failed or yielded heartbeat). The session owner, or anyone who can edit it, can use Retry Analyze; saved reports and retained input are kept.";
+const _INTERRUPTED = "The analysis was stopped before it finished, usually because it ran longer than the web server allows. Enable the scheduler (bench enable-scheduler) first, so that it runs in a background worker, then click Retry Analyze.";
 const _SNAPSHOT_UNSAVED = "Recording snapshot could not be saved. Redis input was retained for Retry Analyze (up to 7 days); do not clear Recorder data.";
 
 function _retry_hint(can_act) {
@@ -1352,6 +1353,10 @@ function _failure_reason_text(warnings, can_act) {
 	}
 	if (warnings === _JANITOR_TIMEOUT) {
 		return __("Analyze job timed out, crashed, or its analyze heartbeat lapsed (the optimus log names a failed or yielded heartbeat). Saved reports and retained input are kept.") +
+			" " + _retry_hint(can_act);
+	}
+	if (warnings === _INTERRUPTED) {
+		return __("The analysis was stopped before it finished, usually because it ran longer than the web server allows. Enable the scheduler (bench enable-scheduler) first, so that it runs in a background worker.") +
 			" " + _retry_hint(can_act);
 	}
 	if (warnings === _SNAPSHOT_UNSAVED) {
