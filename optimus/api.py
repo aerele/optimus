@@ -17,6 +17,7 @@ from frappe import _
 from frappe.utils import add_to_date, get_datetime, now_datetime
 
 from optimus import ratelimit, safe_call, safe_commit, session
+from optimus.dbdialect.base import structural_plan_row
 from optimus.permissions import may_act_on_session
 from optimus.timing import RECORDING_DATA_TTL_SECONDS, SESSION_TTL_SECONDS
 
@@ -1544,6 +1545,11 @@ def export_session(session_uuid: str) -> dict:
 		}
 		for f in (doc.findings or [])
 	]
+	# Findings stored by an earlier version can hold a Postgres plan with the query's literal values.
+	for finding in findings:
+		detail = finding["technical_detail"]
+		if isinstance(detail, dict) and "explain_row" in detail:
+			detail["explain_row"] = structural_plan_row(detail["explain_row"])
 	table_breakdown = _parse_json_field(doc.table_breakdown_json)
 	_export_index_advice(findings, table_breakdown)
 

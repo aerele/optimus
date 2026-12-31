@@ -72,6 +72,26 @@ def to_int_or_none(val):
 
 
 # ---------------------------------------------------------------------------
+# Postgres plan nodes. Expression keys (Filter, Index Cond, Output and the like) print the
+# query's literal values, so only these structural keys leave the plan.
+# ---------------------------------------------------------------------------
+
+PG_TABLE_ROWS_KEY = "Estimated Table Rows"  # added by Optimus from pg_class, not a plan key
+PG_PLAN_KEYS = frozenset({
+	"Node Type", "Relation Name", "Alias", "Index Name", "Scan Direction", "Parallel Aware",
+	"Startup Cost", "Total Cost", "Plan Rows", "Plan Width", "filtered", PG_TABLE_ROWS_KEY,
+})
+
+
+def structural_plan_row(row):
+	"""A Postgres plan node (a dict with ``Node Type``) cut to its structural keys; anything
+	else, a MariaDB EXPLAIN row included, is returned unchanged."""
+	if isinstance(row, dict) and "Node Type" in row:
+		return {key: value for key, value in row.items() if key in PG_PLAN_KEYS}
+	return row
+
+
+# ---------------------------------------------------------------------------
 # Normalized shapes the analyzers consume (dialect-blind).
 # ---------------------------------------------------------------------------
 

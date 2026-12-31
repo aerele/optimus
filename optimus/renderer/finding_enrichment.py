@@ -16,6 +16,8 @@ import math
 import os
 import re
 
+from optimus.dbdialect.base import structural_plan_row
+
 # v0.7.x: severity rank for picking the dominant finding within a
 # root-cause group. Lower number = higher severity. Mirrors
 # ``SEVERITY_ORDER`` in ``analyzers.base`` but lives here so the
@@ -992,6 +994,9 @@ def _finding_to_dict(child, file_cache: dict | None = None) -> dict:
 	# below normalize so one bad finding can't take down the render.
 	if not isinstance(detail, dict):
 		detail = {}
+	# A Postgres plan stored by an earlier version can hold SQL literals.
+	if detail.get("explain_row"):
+		detail["explain_row"] = structural_plan_row(detail["explain_row"])
 
 	# Back-compat: backfill impact_scope_label for sessions analyzed before that
 	# field shipped, so the card's scope tag agrees with the TL;DR hero on

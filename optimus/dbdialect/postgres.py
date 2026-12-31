@@ -26,6 +26,7 @@ from optimus.dbdialect.base import (
 	NormalizedPlan,
 	PlanTable,
 	prepare_explain_query,
+	structural_plan_row,
 	to_int,
 	to_int_or_none,
 )
@@ -94,7 +95,7 @@ def _walk_plan(root: dict) -> list:
 		sort_here = sort_above or nt in _SORT_NODES
 		temp_here = temp_above or nt in _TEMP_NODES
 		if nt in _SCAN_NODES:
-			raw = dict(node)
+			raw = structural_plan_row(node)
 			raw["filtered"] = None  # no plan-only selectivity; keep key for dialect-agnostic downstream
 			tables.append(PlanTable(
 				table=node.get("Relation Name") or node.get("Alias") or "?",
