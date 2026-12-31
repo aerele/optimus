@@ -11,15 +11,19 @@ import os
 def build_function_index(runs: list[tuple[str, list]]) -> dict:
 	"""Map (basename, name) and (parent folder, basename, name) to a function entry; name is qualname or bare.
 
-	``runs`` is oldest first: a function seen in several runs keeps its newest result. Distinct functions
-	sharing a key keep the one with the larger hot line and the entry is marked ``collides``.
+	``runs`` is oldest first: a function seen in several runs keeps its newest result from a run that
+	called it. Distinct functions sharing a key keep the one with the larger hot line and the entry is
+	marked ``collides``.
 	"""
 	latest: dict = {}
 	for run_uuid, results in runs:
 		for fn in results or []:
 			entry = _entry(fn, run_uuid)
-			if entry is not None:
-				latest[entry["dotted_path"] or (entry["file"], entry["qualname"])] = entry
+			if entry is None:
+				continue
+			key = entry["dotted_path"] or (entry["file"], entry["qualname"])
+			if entry["invoked"] or key not in latest:  # a run that did not call it measured nothing
+				latest[key] = entry
 
 	index: dict[tuple, dict] = {}
 	for entry in latest.values():

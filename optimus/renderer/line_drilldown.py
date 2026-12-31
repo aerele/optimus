@@ -56,8 +56,8 @@ def _build_line_drilldown_callsite_index(session_doc: Any) -> dict:
 	line: ..." callout.
 
 	Keyed by file basename (not absolute path) so it survives dev-vs-deploy
-	path differences. When a function appears in multiple runs, its newest
-	run wins (shared builder with the line-level recheck). Per-function only: reports the
+	path differences. When a function ran in multiple runs, its newest
+	such run wins (shared builder with the line-level recheck). Per-function only: reports the
 	function's own hottest line, never a cross-function redirect. Returns an
 	empty dict when there are no line profiling runs or the blobs are empty/malformed.
 	"""
@@ -330,11 +330,13 @@ def _render_line_drilldown_panel(session_doc: Any, threshold_ms: float = DEFAULT
 			}
 		)
 
-	# Cross-run diff: when a function appears in 2+ runs, align the latest
-	# two by content hash and render the delta panel.
+	# Cross-run diff: when a function ran in 2+ runs, align the latest
+	# two of those by content hash and render the delta panel.
 	function_history: dict[str, list] = {}
 	for idx, run in enumerate(parsed_runs):
 		for fn in run["functions"]:
+			if not _phase2_invoked(fn):
+				continue  # nothing was measured, so there is nothing to compare
 			function_history.setdefault(fn["dotted_path"], []).append((idx, fn))
 
 	diffs: dict[str, dict] = {}
@@ -404,8 +406,8 @@ def _render_line_drilldown_panel(session_doc: Any, threshold_ms: float = DEFAULT
 		html.append(
 			'<h3 class="frontend-h3">Cross-Run Comparison</h3>'
 			'<p class="section-intro">'
-			"For functions profiled in two or more runs, the table below shows "
-			"a line-by-line delta between the most recent two runs (aligned by "
+			"For functions that ran in two or more runs, the table below shows "
+			"a line-by-line delta between the most recent two of them (aligned by "
 			"content hash so file edits between runs don't break the diff)."
 			"</p>"
 		)
