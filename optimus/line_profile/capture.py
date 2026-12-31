@@ -833,6 +833,19 @@ def is_active(user: str, *, fresh: bool = False) -> str | None:
 	return value or None
 
 
+def job_marker(user: str) -> str | None:
+	"""``_lp_session_id`` for a job enqueued now: the run uuid, or None.
+
+	When the traced request or job switched to another user, the run's own user is added as
+	``<run_uuid>|<user>``. A worker of an older version matches that to no run and does not trace.
+	"""
+	run_uuid = getattr(frappe.local, "_lp_run_uuid", None)
+	owner = getattr(frappe.local, "_lp_run_user", None)
+	if run_uuid and owner and owner != user:
+		return f"{run_uuid}|{owner}"
+	return is_active(user)
+
+
 # ---------------------------------------------------------------------------
 # Per-request enable/disable cycle
 # ---------------------------------------------------------------------------

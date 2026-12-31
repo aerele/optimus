@@ -105,6 +105,7 @@ def before_request_line_profile(*args, **kwargs) -> None:
 		profiler.enable_by_count()
 		frappe.local._lp_profiler = profiler
 		frappe.local._lp_run_uuid = run_uuid
+		frappe.local._lp_run_user = user
 		# Arm the overhead watchdog: if this request runs past the budget,
 		# tracing is disengaged so the flow completes (observe, don't spoil).
 		frappe.local._lp_watchdog = capture.start_overhead_watchdog(
@@ -165,12 +166,14 @@ def before_job_line_profile(method=None, kwargs=None, **rest) -> None:
 
 	if not run_uuid:
 		return
+	# A job queued after a user switch also names the user who owns the run (``job_marker``).
+	run_uuid, _sep, run_user = str(run_uuid).partition("|")
 
 	failure = None
 	registered = ready = False
 	profiler = None
 	try:
-		user = getattr(frappe.session, "user", None)
+		user = run_user or getattr(frappe.session, "user", None)
 		if not user or user == "Guest":
 			return
 
@@ -206,6 +209,7 @@ def before_job_line_profile(method=None, kwargs=None, **rest) -> None:
 		profiler.enable_by_count()
 		frappe.local._lp_profiler = profiler
 		frappe.local._lp_run_uuid = run_uuid
+		frappe.local._lp_run_user = user
 		frappe.local._lp_watchdog = capture.start_overhead_watchdog(
 			run_uuid, _overhead_budget_seconds()
 		)

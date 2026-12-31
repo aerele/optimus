@@ -1,4 +1,4 @@
-__version__ = "0.12.197"
+__version__ = "0.12.227"
 
 
 def safe_commit() -> None:
@@ -241,7 +241,7 @@ def _patch_enqueue():
 				try:
 					from optimus.line_profile import capture as _lp_capture
 
-					lp_active = _lp_capture.is_active(user)
+					lp_active = _lp_capture.job_marker(user)
 					if lp_active and not synchronous:
 						kwargs["_lp_session_id"] = lp_active
 				except Exception:
