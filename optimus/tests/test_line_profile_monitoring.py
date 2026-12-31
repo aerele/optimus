@@ -9,8 +9,13 @@ every subsequent request in the worker is line-traced (CPU saturation, frozen
 UI). These tests pin that the teardown always releases tool 2.
 """
 
+import contextlib
+import html
+import json
 import sys
+import threading
 import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -19,8 +24,10 @@ pytest.importorskip("line_profiler")
 import frappe  # noqa: E402
 from line_profiler import LineProfiler  # noqa: E402
 
+from optimus.line_profile import analyzer  # noqa: E402
 from optimus.line_profile import capture as cap  # noqa: E402
 from optimus.line_profile import hooks as lp_hooks  # noqa: E402
+from optimus.tests.phase2_cache_fake import Cache  # noqa: E402
 
 HAS_MON = hasattr(sys, "monitoring")
 pytestmark = pytest.mark.skipif(not HAS_MON, reason="sys.monitoring requires Python 3.12+")
@@ -330,3 +337,276 @@ class TestActiveProfilerCountGate:
 		assert cap.decr_active_profilers() == 0
 		# Never goes negative even if decremented past zero.
 		assert cap.decr_active_profilers() == 0
+
+
+# ---------------------------------------------------------------------------
+# One traced request or job at a time in a server process.
+# ---------------------------------------------------------------------------
+# Python 3.12+ has one set of line callbacks for the whole process, so a second
+# LineProfiler cuts the first one short. These drive the real hooks and the real
+# line_profiler on several threads, as a gthread server does.
+
+_PICKED_APP = """def work(times, each=None):
+	total = 0
+	for i in range(times):
+		total += i
+		if each:
+			each(i)
+	return total
+"""
+_LOOP_LINE = 4  # one hit for each pass
+
+
+class _CountingCache(Cache):
+	def __init__(self):
+		super().__init__()
+		self.ttls = {}
+
+	def incr(self, key):
+		self.data[key] = str(int(self.data.get(key, 0)) + 1).encode()
+
+	def expire(self, key, seconds):
+		self.ttls[key] = seconds
+
+
+class _Local(threading.local):
+	def __init__(self):
+		self.cache = {}
+
+
+class _Session(threading.local):
+	user = "a@x.com"
+
+
+@pytest.fixture
+def server(monkeypatch, tmp_path):
+	"""A fake site with one picked app function. ``start`` arms a run for a user."""
+	from optimus.renderer import source
+
+	(tmp_path / "picked_app.py").write_text(_PICKED_APP)
+	monkeypatch.syspath_prepend(str(tmp_path))
+	monkeypatch.delitem(sys.modules, "picked_app", raising=False)
+	monkeypatch.setattr(source, "_installed_apps", lambda: {"picked_app"})
+	cache = _CountingCache()
+	monkeypatch.setattr(frappe, "cache", cache, raising=False)
+	monkeypatch.setattr(frappe, "local", _Local(), raising=False)
+	monkeypatch.setattr(frappe, "session", _Session(), raising=False)
+	monkeypatch.setattr(frappe, "conf", {"optimus_phase2_overhead_budget_seconds": 0}, raising=False)
+	monkeypatch.setattr(frappe, "log_error", lambda *a, **k: None, raising=False)
+	monkeypatch.setattr(frappe, "get_doc", lambda *a: types.SimpleNamespace(actions=[]), raising=False)
+	monkeypatch.setattr(lp_hooks.hooks_callbacks, "_should_skip_request", lambda: False)
+	monkeypatch.setattr(lp_hooks, "_renew_active", lambda user: None)
+	monkeypatch.setattr(cap, "_active_profiler_count", 0)
+	monkeypatch.setattr(cap, "_tracing_thread", None, raising=False)
+	cap._resolved_fns_by_run.clear()
+
+	def start(run_uuid, user="a@x.com"):
+		cap.start_line_profile_pass(session_uuid="s1", run_uuid=run_uuid, user=user,
+			picks=[{"dotted_path": "picked_app.work", "source": "curated"}])
+
+	yield types.SimpleNamespace(cache=cache, start=start)
+
+	for manager in list(LineProfiler._managers.values()):  # also those of threads that ended
+		for profiler in list(manager.active_instances):
+			profiler.enable_count = 0
+			with contextlib.suppress(ValueError):  # it lost the tool, which a failing test shows
+				manager._handle_disable_event(profiler)
+	cap.release_monitoring_tool()
+
+
+def _new_local():
+	"""Frappe gives each request and job an empty ``frappe.local``."""
+	frappe.local.__dict__.clear()
+	frappe.local.cache = {}
+
+
+def _start_request(times):
+	"""A request up to the point where its after hook would run."""
+	import picked_app
+
+	_new_local()
+	lp_hooks.before_request_line_profile()
+	picked_app.work(times)
+
+
+def _request(times, each=None, user=None):
+	import picked_app
+
+	if user:
+		frappe.session.user = user
+	_new_local()
+	lp_hooks.before_request_line_profile()
+	picked_app.work(times, each)
+	lp_hooks.after_request_line_profile()
+
+
+def _job(times, run_uuid=None):
+	import picked_app
+
+	kwargs = {"_lp_session_id": run_uuid} if run_uuid else {}
+	_new_local()
+	lp_hooks.before_job_line_profile(method="m", kwargs=kwargs)
+	picked_app.work(times)
+	lp_hooks.after_job_line_profile(method="m", kwargs=kwargs)
+
+
+def _on_another_thread(fn, *args):
+	with ThreadPoolExecutor(max_workers=1) as pool:
+		return pool.submit(fn, *args).result()
+
+
+def _while_a_request_is_traced(times, other, *args):
+	"""Run ``other`` on a second thread while a request of ``times`` passes is traced here."""
+	_request(times, lambda i: _on_another_thread(other, *args) if i == 0 else None)
+
+
+def _report(run_uuid):
+	"""What the analysis of a run gives: hits of the loop line, warnings, the report's panel."""
+	from optimus import renderer
+
+	results, result, total_ms = analyzer._compute_run("session-1", run_uuid)
+	row = types.SimpleNamespace(run_uuid=run_uuid, status="Ready", started_at=None, ended_at=None,
+		total_ms=total_ms, picks_json="[]", results_json=json.dumps(results),
+		warnings_json=json.dumps(result.warnings))
+	panel = renderer._render_line_drilldown_panel(types.SimpleNamespace(phase_2_runs=[row]))
+	hits = sum(line["hits"] for fn in results for line in fn["lines"] if line["lineno"] == _LOOP_LINE)
+	return types.SimpleNamespace(hits=hits, warnings=result.warnings, panel=html.unescape(panel))
+
+
+def _left_out(count):
+	return (
+		f"Partial line data: {count} request(s) or job(s) ran while another one was traced in the same "
+		"server process, so their lines are missing or incomplete. Run one request at a time to measure it."
+	)
+
+
+def _counted(server):
+	return [key for key in server.cache.data if b"overlapped" in key]
+
+
+class TestOneTracedRequestPerProcess:
+	def test_the_first_of_two_parallel_requests_keeps_its_lines(self, server):
+		server.start("run-a")
+
+		with ThreadPoolExecutor(max_workers=1) as second:
+
+			def overlap(i):  # passes 5 to 9 run while the second request is in progress
+				if i == 5:
+					second.submit(_start_request, 3).result()
+				elif i == 10:
+					second.submit(lp_hooks.after_request_line_profile).result()
+
+			_request(20, overlap)
+
+		report = _report("run-a")
+		assert report.hits == 23  # line_profiler also counts the other thread's 3 passes
+		assert report.warnings == [_left_out(1)]
+		assert _left_out(1) in report.panel
+		[counter] = _counted(server)
+		assert server.cache.ttls[counter] == cap.DATA_TTL_SECONDS
+		cap.cleanup_run("run-a")
+		assert not _counted(server)
+
+	def test_a_run_left_out_says_why_it_is_empty(self, server):
+		server.start("run-a")
+		server.start("run-b", user="b@x.com")
+
+		_while_a_request_is_traced(20, _request, 3, None, "b@x.com")
+
+		left_out = _report("run-b")
+		assert left_out.hits == 0
+		assert left_out.warnings == [_left_out(1)]  # and no "weren't exercised" beside it
+		assert _left_out(1) in left_out.panel
+		assert "No line data in this pass:" in left_out.panel
+		assert "Not exercised in this pass:" not in left_out.panel
+		assert _report("run-a").warnings == []
+
+	def test_a_job_is_left_out_while_a_request_is_traced(self, server):
+		server.start("run-a")
+
+		_while_a_request_is_traced(20, _job, 3, "run-a")
+
+		assert _report("run-a").warnings == [_left_out(1)]
+
+	@pytest.mark.parametrize("next_work", [_request, _job], ids=["request", "job"])
+	def test_a_claim_left_by_a_live_thread_ends_with_its_next_work(self, server, next_work):
+		server.start("run-a")
+
+		def untraced():
+			frappe.session.user = "nobody@x.com"
+			next_work(1)
+
+		with ThreadPoolExecutor(max_workers=1) as owner:  # the thread stays alive
+			owner.submit(_start_request, 1).result()  # another app's after hook fails
+			owner.submit(untraced).result()
+			_request(3)
+
+		assert _report("run-a").hits == 3
+		assert not _counted(server)
+
+	def test_a_claim_ends_with_its_request(self, server):
+		server.start("run-a")
+
+		with ThreadPoolExecutor(max_workers=1) as first:
+			first.submit(_request, 2).result()
+			_request(3)
+
+		assert _report("run-a").hits == 5
+		assert not _counted(server)
+
+	def test_a_dead_thread_does_not_block_tracing(self, server):
+		server.start("run-a")
+		_on_another_thread(_start_request, 1)
+
+		_request(3)
+
+		assert _report("run-a").hits == 3
+
+	def test_the_claim_is_held_until_the_tool_is_freed(self, server, monkeypatch):
+		server.start("run-a")
+		_start_request(3)
+		free, arrived = cap.release_monitoring_tool, []
+
+		def free_as_another_request_arrives():
+			if not arrived:
+				arrived.append(True)
+				_on_another_thread(_start_request, 3)  # it must not get the tool about to be freed
+			free()
+
+		monkeypatch.setattr(cap, "release_monitoring_tool", free_as_another_request_arrives)
+
+		lp_hooks.after_request_line_profile()
+
+		assert _report("run-a").warnings == [_left_out(1)]
+
+	def test_an_owner_whose_liveness_cannot_be_read_does_not_block_tracing(self, server, monkeypatch):
+		server.start("run-a")
+		owner = threading.Thread(target=_start_request, args=(1,))
+		owner.start()
+		owner.join()
+
+		def ended_greenlet():  # what Python 3.14 does for a gevent greenlet that has ended
+			raise RuntimeError("thread is not alive")
+
+		monkeypatch.setattr(owner, "is_alive", ended_greenlet)
+
+		_request(3)
+
+		assert _report("run-a").hits == 3
+
+	def test_requests_in_a_row_are_all_traced(self, server):
+		server.start("run-a")
+
+		_request(2)
+		_request(2)
+
+		report = _report("run-a")
+		assert (report.hits, report.warnings) == (4, [])
+		assert not _counted(server)
+
+	def test_python_without_sys_monitoring_never_refuses(self, server, monkeypatch):
+		with ThreadPoolExecutor(max_workers=1) as owner:
+			assert owner.submit(cap.claim_tracing).result()
+			monkeypatch.delattr(sys, "monitoring")  # 3.10 and 3.11 trace per thread
+
+			assert cap.claim_tracing()

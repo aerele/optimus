@@ -59,6 +59,8 @@ def before_request_line_profile(*args, **kwargs) -> None:
 	Best-effort: any exception is swallowed and logged so the host request
 	is never broken by profiler instrumentation.
 	"""
+	if getattr(frappe.local, "_lp_profiler", None) is None:
+		capture.release_tracing()  # held by earlier work on this thread whose after hook was skipped
 	failure = None
 	registered = ready = False
 	profiler = None
@@ -75,6 +77,9 @@ def before_request_line_profile(*args, **kwargs) -> None:
 
 		profiler = capture.make_profiler(run_uuid)
 		if profiler is None:
+			return
+		if not capture.claim_tracing():
+			capture.note_overlap(run_uuid)
 			return
 
 		# Self-heal: if a prior request was killed mid-flight (skipping its
@@ -163,6 +168,8 @@ def before_job_line_profile(method=None, kwargs=None, **rest) -> None:
 	else:
 		run_uuid = None
 
+	if getattr(frappe.local, "_lp_profiler", None) is None:
+		capture.release_tracing()  # held by earlier work on this thread whose after hook was skipped
 	if not run_uuid:
 		return
 
@@ -181,6 +188,9 @@ def before_job_line_profile(method=None, kwargs=None, **rest) -> None:
 
 		profiler = capture.make_profiler(run_uuid)
 		if profiler is None:
+			return
+		if not capture.claim_tracing():
+			capture.note_overlap(run_uuid)
 			return
 
 		# Self-heal a tool 2 orphaned by a previously-killed job (see
@@ -290,6 +300,7 @@ def _finish_capture(profiler, run_uuid, *, flush=True):
 					mon = getattr(capture.sys, "monitoring", None)
 					if mon is not None:
 						detached = detached or mon.get_tool(mon.PROFILER_ID) != "line_profiler"
+				capture.release_tracing()  # only now: the next profiler must not lose the tool to this one
 		# Pre-3.12 uses the C tracer; disable() is an independent fallback
 		# when the count-based wrapper failed. Never free a sibling's tool.
 		if not detached and not guard.pending():

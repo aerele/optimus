@@ -203,6 +203,10 @@ expires mid-request, line profiling disengages so the request finishes
 at natural speed and the run is flagged "partial data". This stops a
 hot-loop pick from freezing the UI.
 
+On Python 3.12 or newer, one request at a time is traced in each server process.
+Its line times also include other requests in that process that run the same
+functions at that moment. The report says how many requests were left out.
+
 Line profiling does not ask the AI for fixes for its new Hot Line findings; run
 **AI > Refresh AI suggestions** on the Ready session to fill them in. If
 the report re-render after a line profiling run fails, the run stays Ready with
