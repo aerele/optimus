@@ -444,6 +444,8 @@ Background jobs spawned by the recording user's actions are automatically captur
 
 If a session hits the recordings cap, the analyze report shows a warning under `analyzer_warnings`. Subsequent recordings are silently dropped until the customer restarts.
 
+The idle timer restarts when a recorded request or background job starts and when it ends. One request or job that runs longer than 10 minutes, with nothing else recorded meanwhile, still ends the session.
+
 ### Memory cleanup
 
 When a session moves to `Ready`, the source recordings in Redis (`RECORDER_REQUEST_HASH`, `RECORDER_REQUEST_SPARSE_HASH`), the per-session keys (`profiler:session:*`, `profiler:infra:*`, `profiler:frontend:*`) and the pyinstrument tree blobs are deleted. Redis returns to baseline. The `Optimus Session` DocType row and the attached HTML report files are the durable record.
