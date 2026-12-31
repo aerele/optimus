@@ -338,7 +338,7 @@ def test_legacy_entrypoint_delegates_to_fenced_worker(monkeypatch):
 
 def test_phase2_persistence_never_commits_outside_ownership_transaction(monkeypatch):
 	from optimus.line_profile import analyzer
-	child = SimpleNamespace(run_uuid="fake-run")
+	child = SimpleNamespace(run_uuid="fake-run", started_at=None, ended_at=None)
 	findings = []
 	parent = SimpleNamespace(phase_2_runs=[child], findings=[], flags=SimpleNamespace(),
 		append=lambda table, row: findings.append(row), save=lambda **kw: None)
