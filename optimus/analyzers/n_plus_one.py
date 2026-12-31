@@ -21,6 +21,7 @@ from optimus.analyzers.base import (
 	short_filename,
 	walk_callsite,
 )
+from optimus.analyzers.orm_calls import PER_DOCUMENT, is_write_sql, loop_advice, orm_call
 
 # v0.7.x M4: surface a P95 readout next to the consolidated total
 # when the sample is large enough to be meaningful. P95 of 3 hits
@@ -107,6 +108,8 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
 			bucket["variants"][normalized].append({
 				"duration": call.get("duration", 0),
 				"action_idx": action_idx,
+				"call": call,
+				"callsite": callsite,
 			})
 			if not bucket["function_name"]:
 				bucket["function_name"] = callsite.get("function") or ""
@@ -210,6 +213,10 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
 			function_name=function_name,
 			normalized=canonical_query,
 			action_idx=action_idx,
+			**({} if is_framework else {
+				"orm": _common_orm_call(canonical_occurrences, looping_actions),
+				"same_query": _same_query(canonical_occurrences, looping_actions),
+			}),
 		))
 
 	# Sort: highest severity first, then highest impact within severity
@@ -224,6 +231,32 @@ def _severity(count: int, total_time_ms: float) -> str:
 	if count >= MEDIUM_OCCURRENCES:
 		return "Medium"
 	return "Low"
+
+
+def _common_orm_call(occurrences: list, looping_actions: set) -> str | None:
+	"""The ORM call the loop makes, or None if it is unknown or not always the same."""
+	calls = {
+		orm_call(o["call"].get("stack"), o["callsite"]) for o in occurrences if o["action_idx"] in looping_actions
+	}
+	return calls.pop() if len(calls) == 1 else None
+
+
+def _same_query(occurrences: list, looping_actions: set) -> bool:
+	"""True if each looping request ran one and the same query, values included."""
+	seen: dict = {}
+	for o in occurrences:
+		if o["action_idx"] not in looping_actions:
+			continue
+		query = o["call"].get("query")
+		# A hidden or cut value could differ from call to call.
+		if (
+			not isinstance(query, str) or not query or "?" in query or "<REDACTED" in query
+			or "truncated at" in query or o["call"].get("optimus_literals_masked")
+		):
+			return False
+		if seen.setdefault(o["action_idx"], query) != query:
+			return False
+	return bool(seen)
 
 
 def _p95(durations) -> float | None:
@@ -249,8 +282,12 @@ def _build_user_finding(
 	function_name: str,
 	normalized: str,
 	action_idx: int,
+	orm: str | None = None,
+	same_query: bool = False,
 ) -> dict:
 	"""User-code N+1 finding severity by loop size & the loop's own time, with a fix hint."""
+	write = is_write_sql(normalized)
+	batchable = orm not in PER_DOCUMENT
 	total_count = scope.total_count
 	loop_count = scope.loop_count
 	run_count = scope.run_count
@@ -271,6 +308,8 @@ def _build_user_finding(
 		"This is usually a Python loop that should fetch its data in one "
 		"query instead of one-at-a-time. Typical fix: a few hours of dev work."
 	)
+	if write or orm in PER_DOCUMENT:
+		tail = "This is usually a Python loop that writes its rows one at a time."
 	# A sub-1ms loop (only reachable when the min-time gate is configured below
 	# the 20ms default) would render as a misleading "0ms" say "<1ms" instead.
 	# Guard on ``>= 1`` not ``>= 0.5``: f"{0.5:.0f}" is "0" (round-half-to-even),
@@ -351,15 +390,17 @@ def _build_user_finding(
 				# would skew. Only the loop collapses any non-loop appearances
 				# (total_time - loop_time) keep their cost, so they're added back
 				# rather than assumed away. Capped at the current total.
+				# None for a call that runs per document: no single query replaces that loop.
 				"projected_total_ms": round(
 					min((total_time - loop_time) + loop_avg * 2 * max(run_count, 1), total_time),
 					2,
-				),
-				"projected_avg_time_ms": round(loop_avg * 2, 2),
+				) if batchable else None,
+				"projected_avg_time_ms": round(loop_avg * 2, 2) if batchable else None,
 				"projected_speedup_label": (
-					f"~{max(1, loop_count // 2)}× fewer queries" if loop_count >= 4 else None
+					f"~{max(1, loop_count // 2)}× fewer queries" if loop_count >= 4 and batchable else None
 				),
-				"fix_hint": (
+				"orm_call": orm,
+				"fix_hint": loop_advice(orm, f"{filename}:{lineno}", normalized, same_query=same_query) or (
 					"This is a classic N+1 pattern. The Python code at "
 					f"{filename}:{lineno} is running the same query in a loop. "
 					"Refactor to fetch all needed data in a single query. For "
