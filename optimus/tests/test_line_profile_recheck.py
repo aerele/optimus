@@ -373,6 +373,12 @@ class TestPersist:
 		persist.merge_phase2_findings(parent, _result([], []))
 		assert parent.findings[0]["severity"] == "High"
 
+	def test_run_with_missing_line_data_does_not_downgrade(self):
+		warn = ["Partial line data: the source of app.mod.work was edited"]
+		parent = _Parent([_finding(impact=1000.0)], [_run_row([_fn("app.mod.work", 5.0)], warnings=warn)])
+		persist.merge_phase2_findings(parent, _result([], []))
+		assert parent.findings[0]["severity"] == "High"
+
 	def test_recheck_failure_does_not_abort_the_persist(self, monkeypatch):
 		def boom(*a, **kw):
 			raise ValueError("bad payload")

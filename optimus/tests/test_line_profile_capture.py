@@ -5,7 +5,18 @@
 pure merge step that turns per-request line_profiler stats into the
 analyzer's input shape."""
 
-from optimus.line_profile import capture, diff
+import html
+import json
+import sys
+import threading
+import time
+import types
+
+import frappe
+import pytest
+
+from optimus.line_profile import analyzer, capture, diff, hooks
+from optimus.tests.phase2_cache_fake import Cache
 
 
 def _pick(dotted_path: str, file: str, lines: list[tuple[int, str]]) -> dict:
@@ -196,3 +207,374 @@ class TestSerializeStats:
 
 		assert samples[0]["hits"] == 4
 		assert samples[0]["total_us"] == 800
+
+
+# ---------------------------------------------------------------------------
+# Stop while a request or job is still traced.
+# ---------------------------------------------------------------------------
+# These drive the real hooks and the real line_profiler against a fake Redis.
+
+_PICKED_APP = """def work(times, each=None):
+	total = 0
+	for i in range(times):
+		total += i
+		if each:
+			each(i)
+	return total
+"""
+_LOOP_LINE = 4  # one hit for each pass
+_IN_FLIGHT = "profiler:lp:run-a:in_flight"
+_NOT_ENDED = (
+	"Partial line data: 1 request(s) or job(s) had not ended 30 seconds after Stop, so their lines are "
+	"missing. Run the flow again and click Stop after it has finished."
+)
+
+
+class _SetCache(Cache):
+	def __init__(self):
+		super().__init__()
+		self.ttls = {}
+
+	def sadd(self, key, *values):
+		self.data.setdefault(self.make_key(key), set()).update(v.encode() for v in values)
+
+	def srem(self, key, *values):
+		key = self.make_key(key)
+		members = self.data.get(key, set())
+		members.difference_update(v.encode() for v in values)
+		if not members:  # Redis drops an empty set, and its TTL with it
+			self.data.pop(key, None)
+			self.ttls.pop(key, None)
+
+	def smembers(self, key):
+		return set(self.data.get(self.make_key(key), ()))
+
+	def expire(self, key, seconds):
+		self.ttls[key] = seconds
+
+
+class _Local(threading.local):
+	def __init__(self):
+		self.cache = {}
+
+
+class _Callbacks(list):
+	add = list.append
+
+
+@pytest.fixture
+def live_site(monkeypatch, tmp_path):
+	"""A fake site with one picked app function and an RQ job. ``start`` arms the run ``run-a``."""
+	line_profiler = pytest.importorskip("line_profiler")
+	from optimus.renderer import source
+
+	(tmp_path / "picked_app.py").write_text(_PICKED_APP)
+	monkeypatch.syspath_prepend(str(tmp_path))
+	monkeypatch.delitem(sys.modules, "picked_app", raising=False)
+	monkeypatch.setattr(source, "_installed_apps", lambda: {"picked_app"})
+	cache, logs = _SetCache(), []
+	rq = types.ModuleType("rq")
+	job = types.SimpleNamespace(id="job-1")
+	rq.get_current_job = lambda: job
+	monkeypatch.setitem(sys.modules, "rq", rq)
+	monkeypatch.setattr(frappe, "cache", cache, raising=False)
+	monkeypatch.setattr(frappe, "local", _Local(), raising=False)
+	monkeypatch.setattr(frappe, "session", types.SimpleNamespace(user="a@x.com"), raising=False)
+	monkeypatch.setattr(frappe, "conf", {"optimus_phase2_overhead_budget_seconds": 0}, raising=False)
+	monkeypatch.setattr(frappe, "log_error", lambda *a, **k: None, raising=False)
+	monkeypatch.setattr(frappe, "get_doc", lambda *a: types.SimpleNamespace(actions=[]), raising=False)
+	monkeypatch.setattr(hooks.safe_call, "log_error_line", lambda line, **k: logs.append(line))
+	monkeypatch.setattr(hooks.hooks_callbacks, "_should_skip_request", lambda: False)
+	monkeypatch.setattr(hooks, "_renew_active", lambda user: None)
+	monkeypatch.setattr(capture, "_active_profiler_count", 0)
+	monkeypatch.setattr(capture, "_tracing_thread", None, raising=False)
+	capture._resolved_fns_by_run.clear()
+
+	def start():
+		capture.start_line_profile_pass(session_uuid="s1", run_uuid="run-a", user="a@x.com",
+			picks=[{"dotted_path": "picked_app.work", "source": "curated"}])
+
+	yield types.SimpleNamespace(cache=cache, logs=logs, job=job, rq=rq, start=start)
+
+	for manager in list(line_profiler.LineProfiler._managers.values()):  # also those of dead threads
+		for profiler in list(manager.active_instances):
+			profiler.enable_count = 0
+			manager._handle_disable_event(profiler)
+	capture.release_monitoring_tool()
+
+
+def _new_local(**attributes):
+	"""Frappe gives each request and job an empty ``frappe.local``."""
+	frappe.local.__dict__.clear()
+	frappe.local.__dict__.update(cache={}, **attributes)
+
+
+def _start_request():
+	_new_local(request=types.SimpleNamespace(after_response=_Callbacks()))
+	hooks.before_request_line_profile()
+
+
+def _send_response():
+	"""Frappe runs these after the response, also when an after hook failed."""
+	for callback in frappe.local.request.after_response:
+		callback()
+
+
+def _traced_request(passes, each=None):
+	import picked_app
+
+	_start_request()
+	picked_app.work(passes, each)
+	hooks.after_request_line_profile()
+	_send_response()
+
+
+def _job_attempt(kwargs, fails=False):
+	"""One attempt of a job. Frappe retries with the same kwargs and runs no after hook in between."""
+	import picked_app
+
+	_new_local()
+	hooks.before_job_line_profile(method="m", kwargs=kwargs)
+	picked_app.work(3)
+	if not fails:
+		hooks.after_job_line_profile(method="m", kwargs=kwargs)
+
+
+def _marked():
+	return {"_lp_session_id": "run-a"}
+
+
+def _listed(live_site):
+	return live_site.cache.smembers(_IN_FLIGHT)
+
+
+def _report():
+	"""What the analysis of the run gives: hits of the loop line, warnings, the report's panel."""
+	from optimus import renderer
+
+	results, result, total_ms = analyzer._compute_run("session-1", "run-a")
+	row = types.SimpleNamespace(run_uuid="run-a", status="Ready", started_at=None, ended_at=None,
+		total_ms=total_ms, picks_json="[]", results_json=json.dumps(results),
+		warnings_json=json.dumps(result.warnings))
+	panel = renderer._render_line_drilldown_panel(types.SimpleNamespace(phase_2_runs=[row]))
+	hits = sum(line["hits"] for fn in results for line in fn["lines"] if line["lineno"] == _LOOP_LINE)
+	return types.SimpleNamespace(hits=hits, warnings=result.warnings, panel=html.unescape(panel))
+
+
+def _stop_during_a_request(live_site, monkeypatch, wait):
+	"""Stop at pass 5 of 30. The request goes on once the analysis waits for it, or has ended."""
+	waits_or_ended = threading.Event()
+
+	def sleep(seconds):
+		waits_or_ended.set()
+		time.sleep(0.01)
+
+	monkeypatch.setattr(capture, "time", types.SimpleNamespace(sleep=sleep, monotonic=time.monotonic))
+	monkeypatch.setattr(capture, "CAPTURE_WAIT_SECONDS", wait, raising=False)
+	live_site.start()
+	reports = []
+
+	def stop_and_analyze():
+		try:
+			capture.stop_line_profile_pass("run-a", "a@x.com")
+			reports.append(_report())
+			capture.cleanup_run("run-a")
+		finally:
+			waits_or_ended.set()
+
+	analysis = threading.Thread(target=stop_and_analyze)
+
+	def stop_at_pass_5(i):
+		if i == 5:
+			analysis.start()
+			assert waits_or_ended.wait(30)
+
+	_traced_request(30, stop_at_pass_5)
+	analysis.join()
+	return reports[0]
+
+
+class TestStopWhileStillTraced:
+	def test_analysis_waits_for_a_request_that_is_still_traced(self, live_site, monkeypatch):
+		report = _stop_during_a_request(live_site, monkeypatch, wait=30)
+
+		assert (report.hits, report.warnings, live_site.logs) == (30, [], [])
+		assert _IN_FLIGHT not in str(live_site.cache.data)
+
+	def test_a_request_that_does_not_end_in_time_is_counted(self, live_site, monkeypatch):
+		report = _stop_during_a_request(live_site, monkeypatch, wait=0)
+
+		assert report.hits == 0
+		assert report.warnings == [_NOT_ENDED]  # and no "weren't exercised" beside it
+		assert _NOT_ENDED in report.panel
+		assert "No line data in this pass:" in report.panel
+		assert live_site.logs == [
+			"optimus: line times of run run-a arrived after the run's data was deleted and were dropped"
+		]
+
+	def test_a_second_analysis_does_not_wait_again(self, live_site, monkeypatch):
+		naps = []
+
+		def sleep(seconds):
+			naps.append(seconds)
+			time.sleep(0.01)
+
+		monkeypatch.setattr(capture, "time", types.SimpleNamespace(sleep=sleep, monotonic=time.monotonic))
+		monkeypatch.setattr(capture, "CAPTURE_WAIT_SECONDS", 0.05, raising=False)
+		live_site.start()
+		_start_request()  # never ends, like a killed process
+
+		first = _report()
+		waited = len(naps)
+		second = _report()
+
+		assert waited and len(naps) == waited
+		assert first.warnings[0] == second.warnings[0] == _NOT_ENDED
+		assert live_site.cache.ttls[live_site.cache.make_key(_IN_FLIGHT)] == capture.DATA_TTL_SECONDS
+		capture.cleanup_run("run-a")
+		assert not _listed(live_site)
+
+	@pytest.mark.parametrize("stop_between", [False, True], ids=["recording", "stopped"])
+	def test_a_retried_job_leaves_no_token(self, live_site, stop_between):
+		live_site.start()
+		kwargs = _marked()
+
+		_job_attempt(kwargs, fails=True)
+		assert len(_listed(live_site)) == 1  # the retry is still to come
+		if stop_between:
+			capture.stop_line_profile_pass("run-a", "a@x.com")
+		_job_attempt(kwargs)
+
+		assert not _listed(live_site)
+
+	def test_a_retry_that_is_traced_again_shares_the_token(self, live_site):
+		live_site.start()
+
+		_job_attempt(_marked(), fails=True)
+		_job_attempt(_marked())
+
+		assert not _listed(live_site)
+
+	def test_a_job_is_listed_until_its_samples_are_stored(self, live_site, monkeypatch):
+		live_site.start()
+		flush, listed_at_flush = capture.flush_samples, []
+
+		def watched_flush(run_uuid, samples):
+			listed_at_flush.append(len(_listed(live_site)))
+			flush(run_uuid, samples)
+
+		monkeypatch.setattr(capture, "flush_samples", watched_flush)
+
+		_job_attempt(_marked())
+
+		assert listed_at_flush == [1]
+		assert not _listed(live_site)
+
+	def test_a_request_is_off_the_list_once_its_samples_are_stored(self, live_site, monkeypatch):
+		import picked_app
+
+		live_site.start()
+		flush, listed_at_flush = capture.flush_samples, []
+
+		def watched_flush(run_uuid, samples):
+			listed_at_flush.append(len(_listed(live_site)))
+			flush(run_uuid, samples)
+
+		monkeypatch.setattr(capture, "flush_samples", watched_flush)
+		_start_request()
+		picked_app.work(3)
+
+		hooks.after_request_line_profile()
+
+		assert listed_at_flush == [1]
+		assert not _listed(live_site)  # the response may still be on its way to a slow client
+
+	def test_a_list_that_emptied_at_the_deadline_still_expires(self, live_site, monkeypatch):
+		monkeypatch.setattr(capture, "CAPTURE_WAIT_SECONDS", 0, raising=False)
+		live_site.start()
+		_start_request()
+		smembers = live_site.cache.smembers
+
+		def read_then_end(key):
+			members = smembers(key)
+			_send_response()  # the request ends between this read and the "waited" mark
+			return members
+
+		monkeypatch.setattr(live_site.cache, "smembers", read_then_end)
+
+		_report()
+
+		key = live_site.cache.make_key(_IN_FLIGHT)
+		assert live_site.cache.data.get(key) == {b"waited"}
+		assert live_site.cache.ttls.get(key) == capture.DATA_TTL_SECONDS
+
+	@pytest.mark.parametrize(
+		"work", [lambda: _traced_request(1), lambda: _job_attempt(_marked())], ids=["request", "job"]
+	)
+	def test_work_is_listed_before_its_picks_are_loaded(self, live_site, monkeypatch, work):
+		live_site.start()
+		listed_at_load = []
+		monkeypatch.setattr(capture, "make_profiler", lambda run: listed_at_load.append(len(_listed(live_site))))
+
+		work()
+
+		assert listed_at_load == [1]
+		assert not _listed(live_site)
+
+	def test_a_request_whose_after_hook_was_skipped_has_ended(self, live_site):
+		live_site.start()
+		_start_request()
+		assert len(_listed(live_site)) == 1
+
+		_send_response()
+
+		assert not _listed(live_site)
+
+	def test_work_without_a_run_touches_no_list(self, live_site):
+		_traced_request(1)
+		_job_attempt({})
+
+		assert _IN_FLIGHT not in str(live_site.cache.data)
+		assert not hasattr(live_site.job, "_optimus_retry_state")
+
+	def test_a_request_without_after_response_is_traced_and_not_listed(self, live_site):
+		import picked_app
+
+		live_site.start()
+		_new_local(request=types.SimpleNamespace())
+
+		hooks.before_request_line_profile()
+		picked_app.work(3)
+		assert not _listed(live_site)
+		hooks.after_request_line_profile()
+
+		assert _report().hits == 3
+
+	def test_a_job_outside_rq_is_traced_and_not_listed(self, live_site):
+		live_site.start()
+		live_site.rq.get_current_job = lambda: None
+
+		_job_attempt(_marked())
+
+		assert not _listed(live_site)
+		assert _report().hits == 3
+
+	def test_a_redis_error_on_the_list_stops_neither_tracing_nor_analysis(self, live_site, monkeypatch):
+		def down(*args):
+			raise ConnectionError("redis is down")
+
+		for command in ("sadd", "srem", "smembers"):
+			monkeypatch.setattr(live_site.cache, command, down)
+		live_site.start()
+
+		_traced_request(3)
+
+		report = _report()
+		assert (report.hits, report.warnings) == (3, [])
+
+	def test_the_not_exercised_warning_explains_jobs_after_stop(self, live_site):
+		live_site.start()
+
+		[warning] = _report().warnings
+
+		assert "click Stop only after its background jobs have finished" in warning

@@ -32,8 +32,9 @@ from dataclasses import dataclass
 from functools import wraps
 
 from optimus import redis_keys as _redis_keys
+from optimus import safe_call
 from optimus.line_profile import diff
-from optimus.timing import SESSION_TTL_SECONDS
+from optimus.timing import CAPTURE_WAIT_SECONDS, SESSION_TTL_SECONDS
 
 # ---------------------------------------------------------------------------
 # Optional dependencies guarded so the pure layer loads everywhere
@@ -1041,6 +1042,41 @@ def start_overhead_watchdog(run_uuid: str, budget_seconds):
 	return timer
 
 
+_WAITED = "waited"  # member of the in-flight set once an analysis gave up waiting
+
+
+def begin_capture(run_uuid: str, token: str) -> None:
+	"""Tell the analysis that this request or job is being traced. Best-effort."""
+	def _add():
+		frappe.cache.sadd(_redis_keys.lp_in_flight(run_uuid), token)
+		frappe.cache.expire(frappe.cache.make_key(_redis_keys.lp_in_flight(run_uuid)), DATA_TTL_SECONDS)
+
+	safe_call.best_effort(_add, None)
+
+
+def end_capture(run_uuid: str, token: str) -> None:
+	"""Called after the samples are stored, so an empty set means nothing is on its way."""
+	safe_call.best_effort(lambda: frappe.cache.srem(_redis_keys.lp_in_flight(run_uuid), token), None)
+
+
+def wait_for_captures(run_uuid: str) -> int:
+	"""Wait up to CAPTURE_WAIT_SECONDS for traced requests and jobs to end; return how many did not.
+
+	Only the first analysis of a run waits: a process that was killed leaves its token behind."""
+	key = _redis_keys.lp_in_flight(run_uuid)
+	deadline = time.monotonic() + CAPTURE_WAIT_SECONDS
+	while True:
+		members = safe_call.best_effort(lambda: frappe.cache.smembers(key), None) or ()
+		tokens = {m.decode() if isinstance(m, bytes) else m for m in members}
+		running = len(tokens - {_WAITED})
+		if not running or _WAITED in tokens:
+			return running
+		if time.monotonic() >= deadline:
+			begin_capture(run_uuid, _WAITED)  # added like a token: a set that emptied just now keeps a TTL
+			return running
+		time.sleep(0.5)
+
+
 @_interrupt_boundary
 def make_profiler(run_uuid: str):
 	"""Build a fresh ``LineProfiler`` with the run's picks attached. Returns
@@ -1138,8 +1174,14 @@ def flush_samples(run_uuid: str, samples: list[dict]) -> None:
 	_require_frappe()
 	_validate_samples([samples])
 	payload = json.dumps(samples).encode("utf-8")
-	if _append_samples(run_uuid, payload) == -1:
+	stored = _append_samples(run_uuid, payload)
+	if stored == -1:
 		raise CaptureInputError("Line profiling sample capture is incomplete or exceeds its limit")
+	if stored == 0:
+		safe_call.log_error_line(
+			f"optimus: line times of run {run_uuid} arrived after the run's data was deleted and were dropped",
+			dedupe_key="late line samples",
+		)
 
 
 # ---------------------------------------------------------------------------
@@ -1227,7 +1269,7 @@ def cleanup_run(run_uuid: str) -> None:
 	_require_frappe()
 	keys = [frappe.cache.make_key(key_fn(run_uuid)) for key_fn in (
 		_redis_keys.lp_picks, _redis_keys.lp_source, _redis_keys.lp_samples,
-		_redis_keys.lp_sample_state, _redis_keys.lp_budget_hit,
+		_redis_keys.lp_sample_state, _redis_keys.lp_budget_hit, _redis_keys.lp_in_flight,
 	)]
 	try:
 		# delete_value suppresses connection errors in Frappe. Use raw DEL so

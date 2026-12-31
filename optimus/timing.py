@@ -42,6 +42,9 @@ JANITOR_INTERVAL_MINUTES = 5
 # Ceiling on how long analyze waits for the flow's background jobs.
 MAX_BG_JOB_WAIT_SECONDS = 300
 
+# How long an analysis waits after Stop for requests that are still being captured.
+CAPTURE_WAIT_SECONDS = 30
+
 # Ceiling on how long analyze yields to another session's heavy phase.
 SINGLEFLIGHT_MAX_WAIT_SECONDS = 600
 
