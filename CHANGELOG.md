@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.224] - 2026-12-31
+
+### Fixed
+
+- A background job that Frappe retries after a deadlock or lock timeout is now line profiled on the retry. Before, the run said that its functions were not exercised.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

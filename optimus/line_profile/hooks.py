@@ -15,6 +15,7 @@ No SQL recording, pyinstrument or sidecar wraps: only line-level timings.
 import frappe
 
 from optimus import hooks_callbacks, safe_call
+from optimus.capture import job_retry_state
 from optimus.line_profile import capture
 
 
@@ -162,6 +163,14 @@ def before_job_line_profile(method=None, kwargs=None, **rest) -> None:
 		run_uuid = kwargs.pop("_lp_session_id", None)
 	else:
 		run_uuid = None
+	retry_user = None
+	if not run_uuid:
+		# A synchronous retry keeps frappe.local, so the first attempt is still being traced.
+		if getattr(frappe.local, "_lp_profiler", None) is not None:
+			return
+		# Frappe re-runs a deadlocked job with the marker already popped.
+		retry_state = job_retry_state(create=False) or {}
+		run_uuid, retry_user = retry_state.get("line_run") or (None, None)
 
 	if not run_uuid:
 		return
@@ -170,7 +179,8 @@ def before_job_line_profile(method=None, kwargs=None, **rest) -> None:
 	registered = ready = False
 	profiler = None
 	try:
-		user = getattr(frappe.session, "user", None)
+		# Frappe 15 re-runs the job as Administrator, so the first attempt's user is kept.
+		user = retry_user or getattr(frappe.session, "user", None)
 		if not user or user == "Guest":
 			return
 
@@ -178,6 +188,9 @@ def before_job_line_profile(method=None, kwargs=None, **rest) -> None:
 		# between enqueue and the worker picking up the job).
 		if capture.is_active(user) != run_uuid:
 			return
+		retry_state = job_retry_state(create=True)
+		if retry_state is not None:
+			retry_state["line_run"] = (run_uuid, user)
 
 		profiler = capture.make_profiler(run_uuid)
 		if profiler is None:
