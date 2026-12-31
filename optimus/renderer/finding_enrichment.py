@@ -82,6 +82,10 @@ def _ai_links_by_action(buckets: list[dict]) -> dict[str, list[dict]]:
 	return links
 
 
+# Grouped rows that show their "How to fix" text; an index finding's text needs its DDL beside it.
+_SUB_FIX_HINT_TYPES = frozenset({"N+1 Query", "Redundant Call"})
+
+
 def _observed_query_ms(finding: dict):
 	"""A measured query total, kept separate from estimated recoverable impact."""
 	if finding.get("finding_type") not in {"N+1 Query", "Slow Query"}:
@@ -220,6 +224,10 @@ def _group_findings_by_root_cause(findings: list[dict]) -> list[dict]:
 				"affected_count": s.get("affected_count") or 0,
 				"impact_scope_label": (s.get("technical_detail") or {}).get("impact_scope_label"),
 				"observed_query_ms": _observed_query_ms(s),
+				"fix_hint": (
+					(s.get("technical_detail") or {}).get("fix_hint")
+					if s.get("finding_type") in _SUB_FIX_HINT_TYPES else None
+				),
 				# A grouped sub-finding is still a finding in a nested function, so
 				# carry its own drill-down rows onto the compact projection.
 				"drill_rows": _drilldown_display_rows(s.get("technical_detail") or {}),
