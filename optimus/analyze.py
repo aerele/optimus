@@ -903,6 +903,11 @@ def analyze_failure_warning(exc):
 	return ANALYZE_FAILURE_WARNING.format(type(exc).__name__[:80])
 
 
+INTERRUPTED_WARNING = (
+	"The analysis was stopped before it finished, usually because it ran longer than the web server allows. "
+	"Enable the scheduler (bench enable-scheduler) first, so that it runs in a background worker, "
+	"then click Retry Analyze."
+)
 _ANALYZE_PENDING = frozenset({"Stopping", "Capturing Background Jobs", "Analyzing"})
 
 
@@ -1194,6 +1199,13 @@ def run(session_uuid: str, _bg_wait_until: float | None = None,
 				)
 			except Exception:
 				pass
+	except BaseException:
+		# gunicorn's sync worker ends a request over its time limit with SystemExit, and is killed
+		# about a second later. Only a web request marks the row: a job or a console may run beside
+		# the delivery that is analyzing it.
+		if getattr(frappe.local, "request", None):
+			_fail_interrupted(docname, session_uuid)
+		raise
 	finally:
 		# v0.7.x (M2): always release the single-flight flag so the next
 		# session can analyze. Compare-then-delete (only if we still hold it);
@@ -1222,6 +1234,29 @@ def run(session_uuid: str, _bg_wait_until: float | None = None,
 	# fail or time out, but the committed Ready result must stay usable.
 	_auto_arm_phase2(docname, context)
 	queue_analyze_time_ai(docname)
+
+
+def _fail_interrupted(docname, session_uuid):
+	"""Mark the session Failed so Retry Analyze accepts it. Never raises an ordinary error.
+
+	The interrupt may have cut a query short; a second try opens a new connection."""
+	def fail():
+		frappe.db.set_value("Optimus Session", docname,
+			{"status": "Failed", "analyzer_warnings": INTERRUPTED_WARNING})
+
+	failure = None
+	for _attempt_no in range(2):
+		try:
+			frappe.db.rollback()
+			changed = _with_active_analysis(docname, fail, statuses=_ANALYZE_PENDING)
+		except Exception as exc:
+			failure = type(exc).__name__
+			_attempt(frappe.db.close)
+			continue
+		if changed:
+			_attempt(lambda: _publish_session_event("optimus_session_failed", session_uuid=session_uuid, docname=docname))
+		return
+	safe_call.log_error_line(f"optimus: the interrupted analysis of {docname} was not marked Failed ({failure})")
 
 
 def _begin_analysis(docname):

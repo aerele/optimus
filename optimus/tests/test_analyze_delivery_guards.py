@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from optimus import analyze, recording_bundle
+from optimus import analyze, recording_bundle, safe_call
 
 
 @pytest.fixture
@@ -18,10 +18,11 @@ def delivery(monkeypatch):
 		if isinstance(name, dict):
 			return "doc"
 		return {"status": state.status, "total_queries": state.total_queries, "owner": "owner"}.get(field)
-	def write(doctype, name, field, value):
-		state.events.append(("write", field, value))
-		if field == "status":
-			state.status = value
+	def write(doctype, name, field, value=None):
+		for column, content in (field.items() if isinstance(field, dict) else [(field, value)]):
+			state.events.append(("write", column, content))
+			if column == "status":
+				state.status = content
 	def commit():
 		state.events.append(("commit", state.status))
 		if state.status == "Ready" and state.fail_ready_commit:
@@ -315,3 +316,157 @@ def test_the_analyzers_get_the_overall_deadline_in_their_context(delivery, monke
 
 	assert len(seen) == 1
 	assert seen[0] - before == pytest.approx(analyze.ANALYZE_TOTAL_BUDGET_SECONDS, abs=30)
+
+
+def _interrupt(*a, **kw):
+	# What gunicorn's sync worker raises inside a request that is over its time limit.
+	raise SystemExit(1)
+
+
+@pytest.fixture
+def stop_request(delivery):
+	"""The analysis runs inline, inside the web request that stopped the session."""
+	import frappe
+	frappe.local.request = object()
+	return delivery
+
+
+@pytest.fixture
+def error_lines(monkeypatch):
+	lines = []
+	monkeypatch.setattr(safe_call, "log_error_line", lines.append)
+	return lines
+
+
+@pytest.mark.parametrize("step, interrupt", [
+	("_acquire_singleflight", SystemExit),  # still Stopping
+	("_enrich_recordings", SystemExit),  # Analyzing
+	("_enrich_recordings", KeyboardInterrupt),  # whatever else cuts the request short
+])
+def test_an_interrupted_inline_analysis_is_marked_failed(stop_request, monkeypatch, step, interrupt):
+	delivery = stop_request
+
+	def cut_short(*a, **kw):
+		raise interrupt()
+
+	monkeypatch.setattr(analyze, step, cut_short)
+	with pytest.raises(interrupt):
+		analyze.run("s")
+	assert delivery.committed_status == "Failed"
+	[warning] = [e[2] for e in delivery.events if e[:2] == ("write", "analyzer_warnings")]
+	assert "stopped before it finished" in warning and "bench enable-scheduler" in warning
+	assert delivery.recordings and not [e for e in delivery.events if e[0] == "cleanup"]
+	assert ("release",) in delivery.events
+
+
+def test_a_broken_connection_is_replaced_before_the_second_try(stop_request, error_lines, monkeypatch):
+	import frappe
+	connection = SimpleNamespace(broken=False)
+	rollback = frappe.db.rollback
+
+	def rollback_unless_broken():
+		if connection.broken:
+			raise ConnectionError("Already closed")
+		rollback()
+
+	def interrupted_mid_query(*a):
+		connection.broken = True
+		raise SystemExit(1)
+
+	monkeypatch.setattr(frappe.db, "rollback", rollback_unless_broken)
+	monkeypatch.setattr(frappe.db, "close", lambda: setattr(connection, "broken", False), raising=False)
+	monkeypatch.setattr(analyze, "_enrich_recordings", interrupted_mid_query)
+	with pytest.raises(SystemExit):
+		analyze.run("s")
+	assert stop_request.committed_status == "Failed" and error_lines == []
+
+
+def test_the_failure_write_does_not_commit_what_the_interrupt_left_half_written(stop_request, monkeypatch):
+	import frappe
+	pending, committed = [], []
+	write, commit, rollback = frappe.db.set_value, frappe.db.commit, frappe.db.rollback
+
+	def tracked_write(doctype, name, field, value=None):
+		pending.extend(field if isinstance(field, dict) else [field])
+		write(doctype, name, field, value)
+
+	def tracked_commit():
+		committed.extend(pending)
+		pending.clear()
+		commit()
+
+	def tracked_rollback():
+		pending.clear()
+		rollback()
+
+	def interrupted_after_a_write(*a):
+		frappe.db.set_value("Optimus Session", "doc", "total_queries", 1)
+		raise SystemExit(1)
+
+	monkeypatch.setattr(frappe.db, "set_value", tracked_write)
+	monkeypatch.setattr(frappe.db, "commit", tracked_commit)
+	monkeypatch.setattr(frappe.db, "rollback", tracked_rollback)
+	monkeypatch.setattr(analyze, "_enrich_recordings", interrupted_after_a_write)
+	with pytest.raises(SystemExit):
+		analyze.run("s")
+	assert "analyzer_warnings" in committed and "total_queries" not in committed
+
+
+def test_an_unreachable_database_keeps_the_interrupt_and_logs_one_line(stop_request, error_lines, monkeypatch):
+	import frappe
+
+	def unreachable():
+		raise ConnectionError("synthetic database outage")
+
+	monkeypatch.setattr(frappe.db, "rollback", unreachable)
+	monkeypatch.setattr(frappe.db, "close", unreachable, raising=False)
+	monkeypatch.setattr(analyze, "_enrich_recordings", _interrupt)
+	with pytest.raises(SystemExit):
+		analyze.run("s")
+	[line] = error_lines
+	assert "doc was not marked Failed (ConnectionError)" in line
+
+
+def test_the_open_form_is_told_of_an_interrupted_analysis(stop_request, monkeypatch):
+	sent = []
+	monkeypatch.setattr(analyze, "_publish_session_event", lambda name, **kw: sent.append(name))
+	monkeypatch.setattr(analyze, "_enrich_recordings", _interrupt)
+	with pytest.raises(SystemExit):
+		analyze.run("s")
+	assert sent == ["optimus_session_analyzing", "optimus_session_failed"]
+
+
+@pytest.mark.parametrize("local, interrupt", [
+	({"job": SimpleNamespace()}, SystemExit),  # a worker that is shutting down
+	({}, KeyboardInterrupt),  # Ctrl+C in bench console or bench execute
+], ids=["worker", "console"])
+def test_an_interrupt_outside_a_web_request_leaves_the_row_alone(delivery, monkeypatch, local, interrupt):
+	import frappe
+	delivery.status = delivery.committed_status = "Analyzing"  # another delivery is analyzing it
+	vars(frappe.local).update(local)
+
+	def cut_short(*a, **kw):
+		raise interrupt()
+
+	monkeypatch.setattr(analyze, "_acquire_singleflight", cut_short)
+	with pytest.raises(interrupt):
+		analyze.run("s")
+	assert delivery.committed_status == "Analyzing"
+	assert not [e for e in delivery.events if e[0] == "write"]
+
+
+def test_an_interrupt_after_the_session_finished_elsewhere_keeps_it_ready(stop_request, monkeypatch):
+	delivery = stop_request
+	sent = []
+	monkeypatch.setattr(analyze, "_publish_session_event", lambda name, **kw: sent.append(name))
+
+	def finished_elsewhere(*a):
+		delivery.status = delivery.committed_status = "Ready"
+		raise SystemExit(1)
+
+	monkeypatch.setattr(analyze, "_enrich_recordings", finished_elsewhere)
+	with pytest.raises(SystemExit):
+		analyze.run("s")
+	assert delivery.committed_status == "Ready"
+	assert not [e for e in delivery.events if e[0] == "write" and e[2] == "Failed"]
+	assert sent == ["optimus_session_analyzing"]
