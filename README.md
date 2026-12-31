@@ -65,7 +65,7 @@ Tested on **Frappe v16** and **v15** with MariaDB and Redis. The app declares `r
 
 After install, an **Optimus User** role is created automatically. All existing System Managers are granted this role and new System Managers get it automatically via a `User.validate` hook.
 
-> **After every upgrade:** run `bench restart` so the new sign / verify code loads. Sessions captured **before** the restart have null call trees on their actions their line profiling picker dialog opens with a yellow "No curated functions available" callout pointing this out. Capture a fresh session after the restart for a working picker.
+> **After every upgrade:** run `bench --site <your-site> migrate`, then `bench restart` so the new code loads, then `bench --site <your-site> clear-cache`. Frappe caches the app's hook list, so without the last step, after the restart, requests that use an API key may not be recorded. To go back to an earlier version, switch the code, run `bench restart`, then `clear-cache`. Sessions captured **before** the restart have null call trees on their actions their line profiling picker dialog opens with a yellow "No curated functions available" callout pointing this out. Capture a fresh session after the restart for a working picker.
 
 ---
 
@@ -169,7 +169,7 @@ redacted: SQL literals, URLs and stack traces are all in the file.
 
 | Aspect | Behavior |
 |---|---|
-| SQL literals | Preserved verbatim, except values of columns in the default sensitive list and in *Sensitive SQL Columns*, which are redacted at capture |
+| SQL literals | Preserved verbatim, except values of columns in the default sensitive list and in *Sensitive SQL Columns*, the row names of OAuth tokens and authorization codes (Frappe names those rows by the secret) and webhook header values in a Webhook's change history, which are redacted at capture |
 | Headers + form data | Values under sensitive keys (`Authorization`, `Cookie`, CSRF, anything matching `password\|secret\|token\|api[-_]?key\|...`) become `<REDACTED:keyname>` at capture (SQL literals of sensitive columns become `'<REDACTED>'`) |
 | User notes | bleach-sanitized HTML (strips `<script>`, `onclick`, `javascript:` URLs) |
 | Permission gate | `File.has_permission` hook: System Manager or the recording user (direct `/private/files` downloads bypass it, see above) |
@@ -317,7 +317,7 @@ Optimus emits 23 finding types: 19 from the 11 built-in analyzers (tables below)
 Five sentences:
 
 1. **Don't fork the recorder.** We reuse `frappe.recorder.Recorder`, `record(force=True)` and `dump()` for SQL capture. Our app adds session tracking, per-user activation, background-job inheritance, resource/frontend capture and the analyze pipeline on top.
-2. **Per-user activation via hook ordering.** Frappe's `before_request` runs `frappe.recorder.record()` first (no-op without a global flag); our `before_request` runs second and calls `record(force=True)` only if the current user has an active session in our Redis pointer.
+2. **Per-user activation via hook ordering.** Frappe's `before_request` runs `frappe.recorder.record()` first (no-op without a global flag); our `before_request` runs second and calls `record(force=True)` only if the current user has an active session in our Redis pointer. A request with an API key, Basic authentication or an OAuth token gets its user only after `before_request`, so the same hook is also listed in `auth_hooks` and runs again once Frappe has set the user; it then starts line profiling too. The queries of the authentication itself are not recorded, unless Frappe's own Recorder is on or the request also carries the recording user's login cookie; keys and tokens that Frappe looks up in them are masked. A user set by another app's later auth hook is missed, and a token request that Frappe then refuses for its IP address is still recorded.
 3. **Background-job session inheritance via a `frappe.enqueue` patch.** We wrap the canonical `enqueue` to inject `_profiler_session_id` into job kwargs whenever the calling user has an active session; the worker's `before_job` hook pops the marker (so the user's method never sees it) and activates recording for the job.
 4. **Frontend capture wraps WHATWG primitives, not Frappe APIs.** `optimus_frontend.js` hooks `window.fetch` and `XMLHttpRequest.prototype.open/send` directly the same approach every production APM library uses. Survives future Frappe upgrades because `fetch` and `XHR` are stable web platform standards, while jQuery `ajaxComplete` hooks would break when Frappe drops jQuery.
 5. **Eleven analyzers, all pure functions.** Per-action breakdown, top-N slow queries, N+1 (by callsite), EXPLAIN flags, index suggestions (verified against schema), per-table breakdown, Python call tree (v0.3.0), redundant calls (v0.3.0), lock contention, infra pressure (v0.5.0), frontend timings (v0.5.0). Each is independently testable from JSON fixtures with no Frappe DB access.
@@ -432,7 +432,7 @@ Background jobs spawned by the recording user's actions are automatically captur
 | Cap | Default | Configurable via |
 |---|---|---|
 | Max recordings per session | 200 | `optimus_max_recordings_per_session` |
-| Idle timeout | 10 minutes | The session stops after 10 minutes without activity (matches recorder TTL, not configurable) |
+| Idle timeout | 10 minutes | The session stops after 10 minutes without activity (matches recorder TTL, not configurable). Every recorded request renews it, including requests that use the recording user's API key; to leave polling calls out, add them to **Skip Request Paths** |
 | Captured data retention | 6 hours | Per-request call trees, infrastructure readings and browser timings expire from Redis 6 hours after capture (`optimus/timing.py`), or when analysis completes and cleans them up. SQL recordings have no expiry and stay until the session is analyzed or cleaned up |
 | Analyze total wall clock | 20 minutes | (5-min headroom under RQ long-queue 25-min timeout) |
 | Per-analyzer soft cap | 60 seconds | (soft warning, doesn't halt) |

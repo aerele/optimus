@@ -64,6 +64,12 @@ def before_request_line_profile(*args, **kwargs) -> None:
 	profiler = None
 	try:
 		user = frappe.session.user
+		# Runs again for a user set after before_request: once per user, and that second run
+		# never replaces a profiler the first one started.
+		checked = getattr(frappe.local, "_lp_checked_user", None)
+		if checked == user or (checked is not None and getattr(frappe.local, "_lp_profiler", None) is not None):
+			return
+		frappe.local._lp_checked_user = user
 		run_uuid = capture.is_active(user)
 		if not run_uuid:
 			return
@@ -135,6 +141,7 @@ def after_request_line_profile(*args, **kwargs) -> None:
 	frappe.local._lp_profiler = None
 	frappe.local._lp_run_uuid = None
 	frappe.local._lp_active = None  # invalidate the per-request is_active cache
+	frappe.local._lp_checked_user = None
 	failure = _finish_capture(profiler, run_uuid)
 	if failure is not None:
 		_log_capture_failure("line profiling after_request failed", failure)

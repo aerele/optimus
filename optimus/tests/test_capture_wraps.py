@@ -4,6 +4,8 @@
 """Tests for the sidecar wrap factory in capture.py, exercising the wrap
 mechanics in isolation via a fake local proxy (no real Frappe runtime)."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from optimus import capture
@@ -50,6 +52,45 @@ def test_wrap_records_entry_when_active(fake_local):
 	assert entry["identifier_raw"] == ("User", "x@y.com")
 	assert entry["identifier_safe"][0] == "User"
 	assert len(entry["identifier_safe"][1]) == 12
+
+
+@pytest.mark.parametrize("doctype", ["OAuth Bearer Token", "OAuth Authorization Code"])
+@pytest.mark.parametrize(
+	("fn_name", "args", "raw"),
+	[
+		("get_doc", lambda doctype, name: (doctype, name), lambda doctype: (doctype, "<REDACTED>")),
+		("get_doc", lambda doctype, name: (doctype, {"access_token": name}), lambda doctype: (doctype, "<REDACTED>")),
+		("has_permission", lambda doctype, name: (doctype, "read", name), lambda doctype: (doctype, "<REDACTED>", "read")),
+		(
+			"has_permission",
+			lambda doctype, name: (None, "read", SimpleNamespace(doctype=doctype, name=name)),
+			lambda doctype: (None, "<REDACTED>", "read"),
+		),
+	],
+	ids=["get_doc", "get_doc by filters", "has_permission by name", "has_permission by document"],
+)
+def test_a_row_named_by_its_secret_is_not_stored_by_name(fake_local, doctype, fn_name, args, raw):
+	"""The name of an OAuth token or code row is the secret; only its hash is stored."""
+	fake_local._profiler_active_session_id = "test-session"
+	wrapped = capture._make_wrap(lambda *a: "result", fn_name, local_proxy=fake_local)
+
+	for token in ("ya29SECRETtoken", "ya29OTHERtoken"):
+		wrapped(*args(doctype, token))
+
+	first, second = fake_local.optimus_sidecar
+	assert first["identifier_raw"] == raw(doctype)
+	assert "ya29" not in repr((first["identifier_raw"], first["identifier_safe"]))
+	assert first["identifier_safe"] != second["identifier_safe"]  # distinct rows stay distinct
+
+
+@pytest.mark.parametrize(("fn_name", "args"), [
+	("get_doc", ("OAuth Client", "a1b2c3")),
+	("has_permission", ("OAuth Client", "read", "a1b2c3")),
+], ids=["get_doc", "has_permission"])
+def test_other_rows_keep_their_name(fn_name, args):
+	identifier_raw, _ = capture._identify_args(fn_name, args, {})
+
+	assert "a1b2c3" in identifier_raw
 
 
 def test_wrap_records_even_on_exception(fake_local):
