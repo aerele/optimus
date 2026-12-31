@@ -611,7 +611,10 @@ def before_job(method=None, kwargs=None, **rest):
 		# session the user started after stopping this one. If the user
 		# started a brand-new session (active != session_uuid and not
 		# None), drop this stale job recording.
-		active = session.get_active_session_for(user)
+		# The pointer is the recording user's: the job runs as the user current when it was
+		# queued, and Frappe 15 retries a job as Administrator.
+		recording_user = (session.get_session_meta(session_uuid) or {}).get("user") or user
+		active = session.get_active_session_for(recording_user)
 		if active != session_uuid and not (active is None and session.is_draining(session_uuid)):
 			return
 

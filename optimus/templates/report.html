@@ -2564,6 +2564,8 @@
           {% endfor %}
         {% elif job.status and job.status != "Completed" %}
           <p class="small muted">This job {{ job.status | lower }}{% if job.status == "Running" %} - it hadn't finished when analysis ran; click <em>Retry Analyze</em> once it's done to capture its queries{% else %} and produced no recording{% endif %}.</p>
+        {% elif not job.recording_uuid %}
+          <p class="small muted">This job ran, but this report has no recording of it. Reasons include: it was still running when the session was analyzed, its user is on the Skip Users list, recording had ended or reached its limit, or Optimus was turned off.</p>
         {% elif not job.recording_available %}
           <p class="small muted">The recording for this job has expired from Redis (kept ~10&nbsp;min after analyze).</p>
         {% else %}

@@ -300,6 +300,14 @@ class TestRenderedBackgroundJobsSection:
 		assert "myapp.tasks.cleanup" in html
 		assert "has expired from Redis" in html
 
+	def test_job_that_was_never_recorded_is_not_called_expired(self):
+		doc = _doc([], background_jobs=[_tracked(job_id="j1", method="myapp.tasks.sync", status="Completed")])
+		html = renderer.render_raw(doc, recordings=[])
+		assert "myapp.tasks.sync" in html
+		assert "This job ran, but this report has no recording of it." in html
+		assert "it was still running when the session was analyzed" in html
+		assert "has expired from Redis" not in html
+
 	def test_findings_column_only_when_mappable(self):
 		# With a finding carrying an action_ref that points at the job's
 		# original index, the Findings column appears.

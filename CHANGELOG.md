@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.230] - 2026-12-31
+
+### Fixed
+
+- A background job queued after the code switched to another user is now recorded with the flow, unless that user is on the Skip Users list. A job queued while the code runs as Guest is still left out. For a job that has no recording, the report no longer says that its recording has expired.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
