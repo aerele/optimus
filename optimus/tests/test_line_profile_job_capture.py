@@ -11,6 +11,8 @@ line.
 """
 
 import sys
+import threading
+import time
 import types
 
 import pytest
@@ -22,6 +24,18 @@ import frappe  # noqa: E402
 from optimus.line_profile import capture as cap  # noqa: E402
 from optimus.line_profile import hooks as lp_hooks  # noqa: E402
 from optimus.tests.phase2_cache_fake import Cache as FakeCache  # noqa: E402
+
+HOT_LINE = 4
+CALLS = 20000  # hits on the hot line for one traced call
+
+
+def _hits(run_uuid):
+	return sum(
+		line["hits"]
+		for batch in cap.read_all_samples(run_uuid)
+		for line in batch
+		if line["lineno"] == HOT_LINE
+	)
 
 
 @pytest.fixture
@@ -91,3 +105,146 @@ def test_bg_job_line_capture_end_to_end(lp_env):
 	key = (os.path.basename(results[0]["file"]), "bg_recheck_users")
 	assert key in index, f"drilldown index missing {key}; keys={list(index)}"
 	assert index[key].get("lineno")
+
+
+# ---------------------------------------------------------------------------
+# A profiler left running: Frappe retries a deadlocked job without ``after_job``
+# and wipes ``frappe.local``; another app's failing after hook skips ours.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def leak_env(lp_env, monkeypatch):
+	import ugly_hot
+
+	monkeypatch.setattr(cap, "_thread_capture", threading.local(), raising=False)
+	monkeypatch.setattr(cap, "_active_profiler_count", 0)
+	conf = {"optimus_phase2_overhead_budget_seconds": 0}
+	monkeypatch.setattr(frappe, "conf", conf, raising=False)
+	monkeypatch.setattr(lp_hooks, "_renew_active", lambda user: None)
+	monkeypatch.setattr(lp_hooks.hooks_callbacks, "_should_skip_request", lambda: False)
+	logged = []
+	monkeypatch.setattr(lp_hooks.safe_call, "log_error_line", lambda message, **kw: logged.append(message))
+	made = []
+	make_profiler = cap.make_profiler
+	monkeypatch.setattr(cap, "make_profiler", lambda run: made.append(make_profiler(run)) or made[-1])
+
+	def arm(run_uuid):
+		cap.start_line_profile_pass(
+			session_uuid="sess-1", run_uuid=run_uuid, user=lp_env.user,
+			picks=[{"dotted_path": "ugly_hot.bg_recheck_users", "source": "curated"}],
+		)
+
+	def wipe_local():
+		monkeypatch.setattr(frappe, "local", types.SimpleNamespace(cache={}))
+
+	def run_job(run_uuid=None, *, dies=False, idle=0):
+		kwargs = {"_lp_session_id": run_uuid} if run_uuid else {}
+		lp_hooks.before_job_line_profile(method="m", kwargs=kwargs)
+		time.sleep(idle)
+		ugly_hot.bg_recheck_users()
+		if dies:
+			wipe_local()
+		else:
+			lp_hooks.after_job_line_profile(method="m", kwargs=kwargs)
+
+	yield types.SimpleNamespace(
+		user=lp_env.user, conf=conf, logged=logged, arm=arm, run_job=run_job,
+		wipe_local=wipe_local, work=ugly_hot.bg_recheck_users,
+	)
+	for profiler in filter(None, made):
+		while profiler.enable_count:
+			profiler.disable_by_count()
+	cap.release_monitoring_tool()
+
+
+def _assert_tracing_is_off():
+	assert cap.active_profiler_count() == 0
+	if hasattr(sys, "monitoring"):
+		assert sys.monitoring.get_tool(sys.monitoring.PROFILER_ID) is None
+
+
+def test_next_job_stops_the_profiler_a_retried_job_left_running(leak_env):
+	leak_env.arm("A")
+	leak_env.run_job("A", dies=True)
+
+	leak_env.run_job()
+
+	_assert_tracing_is_off()
+	assert len(leak_env.logged) == 1 and "left running" in leak_env.logged[0]
+
+
+def test_leftover_that_used_up_its_budget_does_not_empty_the_next_run(leak_env):
+	leak_env.conf["optimus_phase2_overhead_budget_seconds"] = 0.05
+	leak_env.arm("A")
+	leak_env.run_job("A", dies=True)
+	time.sleep(0.15)  # the budget timer fires on the profiler nobody ended
+	cap.stop_line_profile_pass("A", leak_env.user)
+	leak_env.conf["optimus_phase2_overhead_budget_seconds"] = 0
+
+	leak_env.arm("B")
+	leak_env.run_job("B")
+
+	assert _hits("B") == CALLS
+
+
+def test_leftover_budget_timer_does_not_cut_the_next_run(leak_env):
+	leak_env.conf["optimus_phase2_overhead_budget_seconds"] = 0.3
+	leak_env.arm("A")
+	leak_env.run_job("A", dies=True)
+	cap.stop_line_profile_pass("A", leak_env.user)
+	leak_env.conf["optimus_phase2_overhead_budget_seconds"] = 0
+
+	leak_env.arm("B")
+	leak_env.run_job("B", idle=0.5)  # past the leftover's budget
+
+	assert _hits("B") == CALLS
+
+
+@pytest.mark.parametrize("still_recording", [True, False])
+def test_next_request_stops_a_profiler_its_after_hook_never_ended(leak_env, still_recording):
+	leak_env.arm("A")
+	lp_hooks.before_request_line_profile()
+	leak_env.work()
+	leak_env.wipe_local()
+	if not still_recording:
+		cap.stop_line_profile_pass("A", leak_env.user)
+
+	lp_hooks.before_request_line_profile()
+	leak_env.work()
+	lp_hooks.after_request_line_profile()
+
+	_assert_tracing_is_off()
+	assert len(leak_env.logged) == 1
+
+
+def test_after_hook_with_nothing_to_end_keeps_the_leftover_for_the_next_job(leak_env):
+	leak_env.arm("A")
+	leak_env.run_job("A", dies=True)
+	lp_hooks.after_request_line_profile()  # a request whose before hook never ran
+
+	leak_env.run_job()
+
+	_assert_tracing_is_off()
+
+
+def test_job_that_ended_normally_leaves_nothing_to_stop(leak_env):
+	leak_env.arm("A")
+	leak_env.run_job("A")
+
+	leak_env.run_job("A")
+
+	assert leak_env.logged == []
+	assert _hits("A") == 2 * CALLS
+
+
+def test_job_run_inside_a_traced_request_keeps_the_requests_profiler(leak_env):
+	leak_env.arm("A")
+	lp_hooks.before_request_line_profile()
+	leak_env.work()
+	lp_hooks.before_job_line_profile(method="m", kwargs={})
+	leak_env.work()
+	lp_hooks.after_request_line_profile()
+
+	assert _hits("A") == 2 * CALLS
+	assert leak_env.logged == []
