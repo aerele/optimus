@@ -203,7 +203,7 @@
 			return serverAnalyzing(state, srv);
 		}
 		if (srv.phase === "ready" || srv.phase === "failed") {
-			const data = { session_uuid: srv.session_uuid, docname: srv.docname, run_uuid: srv.run_uuid };
+			const data = { session_uuid: srv.session_uuid, docname: srv.docname, run_uuid: srv.run_uuid, empty: !!srv.empty };
 			return finish(state, srv.phase, srv.scope === "phase2", data, now);
 		}
 		if (srv.phase === "ended") {

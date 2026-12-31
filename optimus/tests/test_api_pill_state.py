@@ -24,7 +24,8 @@ class FakeDb:
 			rows = [s for s in self.sessions if self._match(s, filters)]
 		else:
 			rows = [r for r in self.runs if self._match(r, filters)]
-		return rows[: limit or None]
+		# Only the queried columns, as the database answers.
+		return [{field: row.get(field) for field in fields} for row in rows[: limit or None]]
 
 	def get_value(self, doctype, name, field):
 		return next((s[field] for s in self.sessions if s["name"] == name), None)
@@ -68,10 +69,10 @@ def env(monkeypatch):
 NOW = datetime(2026, 10, 26, 12, 0)
 
 
-def _s(name, uuid, status, user="alice", recent=True, age_minutes=20):
+def _s(name, uuid, status, user="alice", recent=True, age_minutes=20, total_requests=3):
 	return {
 		"name": name, "session_uuid": uuid, "status": status, "user": user, "recent": recent,
-		"started_at": NOW - timedelta(minutes=age_minutes),
+		"started_at": NOW - timedelta(minutes=age_minutes), "total_requests": total_requests,
 	}
 
 
@@ -137,6 +138,15 @@ def test_known_session_status_maps_to_phase(env, status, phase):
 	assert out["phase"] == phase
 	if phase != "idle":
 		assert out["docname"] == "OS-1" and out["scope"] == "session"
+
+
+@pytest.mark.parametrize(
+	"status, total_requests, empty",
+	[("Ready", 0, True), ("Ready", None, True), ("Ready", 3, False), ("Failed", 0, False), ("Analyzing", 0, False)],
+)
+def test_only_a_ready_session_without_requests_is_empty(env, status, total_requests, empty):
+	env(sessions=[_s("OS-1", "u1", status, total_requests=total_requests)])
+	assert api.pill_state(session_uuid="u1").get("empty", False) is empty
 
 
 def test_other_users_session_is_invisible(env):

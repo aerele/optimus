@@ -89,6 +89,14 @@ test("server ready clears a stuck analyzing pill (missed event)", () => {
 	assert.strictEqual(r.ui.label, "Report ready");
 });
 
+test("a polled ready without requests says no data, like the event", () => {
+	const srv = { phase: "ready", scope: "session", session_uuid: "s1", docname: "OS-1", empty: true };
+	const r = Pill.reduceServer(analyzing(), srv, T0);
+	assert.strictEqual(r.ui.label, "No data");
+	assert.strictEqual(r.alert.message, "Profiling finished, but no requests were recorded");
+	assert.strictEqual(r.alert.indicator, "orange");
+});
+
 test("server failed and phase 2 ready are mapped", () => {
 	assert.strictEqual(Pill.reduceServer(analyzing(), { phase: "failed", scope: "session", session_uuid: "s1" }, T0).ui.label, "Analyze failed");
 	const p2 = Pill.reduceServer(analyzing({ phase2: true }), { phase: "ready", scope: "phase2", session_uuid: "s1", run_uuid: "r1" }, T0);
