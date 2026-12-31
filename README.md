@@ -266,7 +266,7 @@ Optimus emits 23 finding types: 19 from the 11 built-in analyzers (tables below)
 
 | Type | Trigger | Actionable detail |
 |---|---|---|
-| **N+1 Query** | Same normalized query fired from the same Python callsite ≥10 times, ≥20 ms total | Filename:line, the query and *"refactor to `frappe.get_all` with a name-IN filter or a JOIN"* |
+| **N+1 Query** | Same normalized query fired from the same Python callsite ≥10 times, ≥20 ms total | Filename:line, the query and the Frappe call that fits: one `frappe.get_all` with an `in` filter for reads, `frappe.db.bulk_update` for writes, and so on |
 | **Slow Query** | Single query > 200 ms | Normalized query + callsite + *"run EXPLAIN ANALYZE for actual cost"* |
 | **Full Table Scan** | `EXPLAIN.type = ALL` | Row count scanned + suggested index |
 | **Filesort** | `EXPLAIN.Extra` contains "Using filesort" | Query + ORDER BY column |

@@ -220,7 +220,7 @@ class TestGrouping:
 			"finding_type", "severity", "title",
 			"customer_description", "estimated_impact_ms", "affected_count",
 			"drill_rows",
-			"finding_id", "action_ref", "llm_fix", "impact_scope_label", "observed_query_ms",
+			"finding_id", "action_ref", "llm_fix", "impact_scope_label", "observed_query_ms", "fix_hint",
 		}
 		assert sub["llm_fix"] == {"suggestion_html": "<p>Safe display view</p>"}
 		assert "PRIVATE_RETAINED_RESPONSE" not in str(sub)

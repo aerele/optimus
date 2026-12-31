@@ -261,13 +261,14 @@ SYSTEM_PROMPT = (
 # ------------------------------------------------ per-type hints (USER message)
 # One or two sentences each, sent next to the finding's data.
 FINDING_TYPE_HINTS = {
-	"N+1 Query": "A database read repeats. Show its enclosing loop in the diff. For changing "
+	"N+1 Query": "A database read or write repeats. Show its enclosing loop in the diff. For changing "
 	"row keys, fetch once outside that loop and use a dict; keep get_list permission semantics. "
 	"For invariant reads, reuse once only if freshness, conditions and exception handling permit; "
 	"remove an unused read only if no required side effect or intentional benchmark load is lost. "
 	"Replacing SQL with get_all at the same position still queries each iteration. An IN filter "
 	"inside that loop or a dummy loop does not prove batching. Never claim N-to-1 without moving "
-	"or eliminating repeated reads. If the caller loop is unseen or equivalence is uncertain, "
+	"or eliminating repeated reads. For writes, write once after the loop unless hooks are needed. "
+	"If the caller loop is unseen or equivalence is uncertain, "
 	"give directional advice without code.",
 	"Slow Query": "One SQL statement is slow. Follow the profiler's index advice when the message "
 	"gives one, make the WHERE usable by an existing index, or touch fewer rows and columns.",
