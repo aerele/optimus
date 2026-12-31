@@ -9,7 +9,8 @@ app_logo_url = "/assets/optimus/images/optimus_logo.png"  # optimus icon (optimu
 # Apps
 # ------------------
 
-required_apps = ["frappe"]
+# With the plain name, Frappe before 15.99 and 16.5 asks GitHub for the organisation on every install.
+required_apps = ["frappe/frappe"]
 
 # Desk assets (Phase 5)
 # ---------------------

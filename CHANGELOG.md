@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.250] - 2026-12-31
+
+### Fixed
+
+- Installing Optimus no longer asks GitHub which organisation Frappe belongs to. On Frappe 15 before v15.99.0 and Frappe 16 before v16.5.0, the installation failed when GitHub refused the question or could not be reached.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
