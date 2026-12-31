@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.232] - 2026-12-31
+
+### Changed
+
+- The README now says how to finish a session whose user lost the Optimus User role while the scheduler was disabled.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

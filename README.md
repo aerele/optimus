@@ -463,6 +463,7 @@ Consequences:
 - **The stop API blocks for the analyze duration** (typically 2–20 seconds). The widget transitions from "Stopping…" directly to "Report ready" or "Analyze failed" skipping the intermediate "Analyzing…" state because the session is already finalized by the time the stop response arrives.
 - **A safety cap (`optimus_inline_analyze_limit`, default 50) refuses inline analyze on huge sessions** to avoid gunicorn's 120-second request timeout. When a session exceeds the cap, it's marked `Failed` with an actionable error pointing the user to `bench enable-scheduler` and the **Retry Analyze** button.
 - **`retry_analyze` and the janitor's auto-stop path also use the scheduler-aware enqueue**: you can't accidentally get stuck with a Failed session that won't retry.
+- **If a user loses the Optimus User role while they record (and is not a System Manager), `optimus.api.stop` refuses them.** The floating widget is shown to System Managers only, so this user has no Stop button. Recording ends by itself after 10 minutes without requests, but the session stays in Recording, because the janitor that would finish it needs the scheduler. To finish it, do one of these: give the role back and have the user call `optimus.api.stop` (for example `frappe.call("optimus.api.stop")` in the Desk browser console); enable the scheduler, so that the janitor stops and analyzes it after recording has ended; or have a System Manager delete the session, which discards what was recorded.
 
 ---
 
