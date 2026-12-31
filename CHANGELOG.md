@@ -8,6 +8,16 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.245] - 2026-12-31
+
+### Changed
+
+- While Profiler Enabled is off, browser timings are no longer stored. The browser sends them in the background, so you see no message. Timings that an open tab has not sent yet when the switch goes off are lost.
+
+### Removed
+
+- The Skip Users setting is gone. If you had users on that list, they are now recorded when they start a session and `bench migrate` prints how many there were. Use Skip Request Paths to leave out calls by address.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

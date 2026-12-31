@@ -191,9 +191,7 @@ def test_the_recorder_is_marked_ours_only_when_we_started_it(monkeypatch):
 	monkeypatch.setattr(
 		settings,
 		"get_config",
-		lambda: types.SimpleNamespace(
-			skip_users=[], skip_request_paths=[], pyinstrument_sampler_interval_ms=2.5
-		),
+		lambda: types.SimpleNamespace(skip_request_paths=[], pyinstrument_sampler_interval_ms=2.5),
 	)
 	monkeypatch.setattr(infra_capture, "snapshot", lambda: {})
 	monkeypatch.setattr(hc, "_track_bg_job_started", lambda *a: None)

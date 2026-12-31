@@ -502,14 +502,13 @@ Two child tables that control which Frappe apps Optimus treats as
 
 #### Skip Rules section
 
-Patterns and users to exclude from instrumentation entirely (no
+Patterns to exclude from instrumentation entirely (no
 recording captured in the first place cheaper than dropping at
 analyze time).
 
 | Field | Format | Purpose |
 |---|---|---|
 | **Skip Request Paths** | One URL prefix per line. `#` starts a comment. | Requests starting with any of these prefixes are not profiled even with an active session. Useful for healthcheck endpoints, polling APIs. The profiler's own admin endpoints are always skipped these extend the built-in list. |
-| **Skip Users** | One user email per line. `#` comments. | Requests / jobs running as one of these users are not profiled. Useful for system bot users (scheduler, health-checks). |
 
 #### Redaction section
 

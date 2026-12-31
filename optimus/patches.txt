@@ -1,5 +1,7 @@
 [pre_model_sync]
 optimus.patches.v0_6_0.rename_phase_two_doctype
+# Before the model sync: a later patch that saves Optimus Settings drops removed fields.
+optimus.patches.v0_12_245.remove_skip_users
 
 [post_model_sync]
 optimus.patches.v0_2_0.remove_version_tracking

@@ -19,8 +19,6 @@
   "ignored_apps",
   "skip_section",
   "skip_request_paths",
-  "column_break_skip",
-  "skip_users",
   "redaction_section",
   "sensitive_sql_columns",
   "column_break_redaction",
@@ -160,17 +158,6 @@
    "fieldname": "skip_request_paths",
    "fieldtype": "Small Text",
    "label": "Skip Request Paths",
-   "show_description_on_click": 1
-  },
-  {
-   "fieldname": "column_break_skip",
-   "fieldtype": "Column Break"
-  },
-  {
-   "description": "One user email per line. Requests or jobs running as any of these users are never profiled. Handy for leaving out system or bot users such as the scheduler. Lines starting with # are treated as comments.",
-   "fieldname": "skip_users",
-   "fieldtype": "Small Text",
-   "label": "Skip Users",
    "show_description_on_click": 1
   },
   {
@@ -669,7 +656,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-29 13:17:06.000000",
+ "modified": "2026-12-31 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Optimus",
  "name": "Optimus Settings",

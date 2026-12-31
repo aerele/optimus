@@ -109,7 +109,6 @@ _DEFAULTS = {
 	"auto_expand_max_depth": 10,
 	"auto_expand_min_ms": 50.0,
 	"skip_request_paths": (),  # tuple of stripped, comment-free lines
-	"skip_users": (),
 	# v0.7.x+: additive lists for capture-time redaction (see
 	# optimus/redaction.py). The defaults already cover the 12
 	# canonical patterns (password, api_key, token, …); these extend
@@ -360,7 +359,6 @@ class OptimusConfig:
 	# Tuples (immutable, hashable, safe to cache). Reader parses the
 	# Small Text fields by splitting on newlines and dropping comments.
 	skip_request_paths: tuple[str, ...] = field(default_factory=tuple)
-	skip_users: tuple[str, ...] = field(default_factory=tuple)
 	# v0.7.x+ additive lists for capture-time redaction. Defaults
 	# carry the 12 canonical patterns inside optimus.redaction; these
 	# extend them. Never replace a config typo can't disable
@@ -535,7 +533,6 @@ def _read_doctype_row() -> dict | None:
 			if doc.get("auto_expand_min_ms") is not None else None
 		),
 		"skip_request_paths": _parse_skip_list(doc.get("skip_request_paths")),
-		"skip_users": _parse_skip_list(doc.get("skip_users")),
 		"sensitive_sql_columns": _parse_skip_list(doc.get("sensitive_sql_columns")),
 		"sensitive_form_keys": _parse_skip_list(doc.get("sensitive_form_keys")),
 		# v0.6.0 AI fix config (non-secret). ``ai_enabled`` /
@@ -619,7 +616,7 @@ CONFIG_CACHE_SECONDS = 60
 # Bump when OptimusConfig gains or loses a field. A web worker and an RQ worker on
 # different releases then ignore each other's entries (and read the DB) instead of
 # crashing on, or rewriting, a payload of the other shape.
-CONFIG_CACHE_ENVELOPE_VERSION = 2
+CONFIG_CACHE_ENVELOPE_VERSION = 3
 
 
 def _resolve(*, row=_UNREAD_ROW) -> OptimusConfig:
@@ -759,7 +756,6 @@ def _resolve(*, row=_UNREAD_ROW) -> OptimusConfig:
 		auto_expand_max_depth=_sens_int_zero_ok("auto_expand_max_depth"),
 		auto_expand_min_ms=_sens_float_zero_ok("auto_expand_min_ms"),
 		skip_request_paths=tuple(row.get("skip_request_paths") or ()),
-		skip_users=tuple(row.get("skip_users") or ()),
 		sensitive_sql_columns=tuple(row.get("sensitive_sql_columns") or ()),
 		sensitive_form_keys=tuple(row.get("sensitive_form_keys") or ()),
 		ai_enabled=bool(

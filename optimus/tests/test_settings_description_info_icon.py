@@ -64,6 +64,10 @@ def test_preset_description_says_it_updates_the_other_fields():
 	assert "Custom" in text
 
 
+def test_the_skip_users_field_and_its_column_are_gone():
+	assert not {"skip_users", "column_break_skip"} & set(_by_name("optimus_settings"))
+
+
 def test_field_order_matches_the_fields():
 	# test-lint: repo-read-ok Frappe loads this doctype JSON
 	doc = json.loads((DOCTYPES / "optimus_settings" / "optimus_settings.json").read_text())

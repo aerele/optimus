@@ -185,6 +185,41 @@ def test_submit_accepts_and_stores(mock_frappe):
     assert len(vitals_list) == 1
 
 
+def test_nothing_is_stored_while_profiler_is_off(mock_frappe, monkeypatch):
+    from optimus import api, settings
+
+    mock_frappe["cache_store"]["profiler:session:Soff:meta"] = {"user": "alice@example.com"}
+    monkeypatch.setattr(settings, "is_enabled", lambda: False)
+    payload = json.dumps(
+        {"session_uuid": "Soff", "xhr": [{"url": "/api/method/foo"}], "vitals": [{"name": "lcp"}]}
+    )
+
+    assert api.submit_frontend_metrics(payload=payload) == {"accepted": False, "reason": "disabled"}
+    assert mock_frappe["list_store"] == {}
+    # Refused before the payload is read, so a bad one gets the same answer.
+    assert api.submit_frontend_metrics(payload="not-json")["reason"] == "disabled"
+
+
+def test_the_role_gate_and_rate_limit_run_before_the_switch(mock_frappe, monkeypatch):
+    import frappe
+
+    from optimus import api, settings
+
+    calls = []
+    monkeypatch.setattr(settings, "is_enabled", lambda: calls.append("switch") or False)
+    monkeypatch.setattr(
+        "optimus.ratelimit.enforce_user_rate_limit", lambda *a, **kw: calls.append("rate limit")
+    )
+    api.submit_frontend_metrics(payload="{}")
+    assert calls == ["rate limit", "switch"]
+
+    calls.clear()
+    monkeypatch.setattr(frappe.session, "user", "Guest", raising=False)
+    with pytest.raises(Exception, match="logged in"):
+        api.submit_frontend_metrics(payload="{}")
+    assert calls == []
+
+
 def test_atomic_append_survives_simulated_race(mock_frappe):
     """Guards the GET-merge-SET race: two sequential submits must not lose each
     other's data. We can't truly interleave single-threaded, but we assert the

@@ -194,20 +194,6 @@ def _resolve_sampler_interval_ms() -> float:
 	return float(_capture.DEFAULT_SAMPLER_INTERVAL_MS)
 
 
-def _should_skip_user(user: str | None) -> bool:
-	"""Return True if the user is on the configured skip list (e.g. system bot
-	users), excluding them from instrumentation even with an active session.
-	"""
-	if not user:
-		return False
-	try:
-		from optimus.settings import get_config
-		skip = get_config().skip_users
-		return user in skip
-	except Exception:
-		return False
-
-
 def before_request(*args, **kwargs):
 	"""Activate the recorder if the current user has an active profiler session.
 
@@ -249,12 +235,6 @@ def before_request(*args, **kwargs):
 		# Enabled nothing is recorded, even for a user whose pointer is still set.
 		from optimus.settings import is_enabled
 		if not is_enabled():
-			return
-
-		# v0.6.0 Round 6: admin-configured user skip list. A system bot user
-		# with an active session (rare but possible via API token) doesn't get
-		# profiled.
-		if _should_skip_user(user):
 			return
 
 		# v0.5.1: Skip profiler / Frappe-recorder instrumentation noise.
@@ -594,12 +574,6 @@ def before_job(method=None, kwargs=None, **rest):
 		# this hook fires, so frappe.session.user is the originating user.
 		user = getattr(frappe.session, "user", None)
 		if not user or user == "Guest":
-			return
-
-		# v0.6.0 Round 6: honor the configured user skip list for jobs
-		# too. A bot user that runs scheduled jobs via API token should
-		# stay out of every capture path.
-		if _should_skip_user(user):
 			return
 
 		# Verify the session is still recordable for this user. The active
