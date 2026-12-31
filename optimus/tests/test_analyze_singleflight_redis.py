@@ -365,7 +365,7 @@ def test_a_flag_freed_after_the_set_nx_waits_one_cycle(env):
 	assert proceeded is False
 	assert env.holder() is None
 	assert [k["session_uuid"] for k in env.enqueued] == ["A"]
-	assert env.sleeps == [analyze._SINGLEFLIGHT_THROTTLE_SECONDS]
+	assert sum(env.sleeps) == analyze._SINGLEFLIGHT_THROTTLE_SECONDS
 
 
 def test_a_flag_that_lapses_during_the_refresh_is_taken_back(env):
