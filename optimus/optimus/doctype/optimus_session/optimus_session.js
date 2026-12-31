@@ -17,6 +17,7 @@ frappe.ui.form.on("Optimus Session", {
 		render_analyze_progress(frm);
 		render_download_buttons(frm);
 		render_retry_button(frm);
+		render_force_stop_button(frm);
 		render_regenerate_report_button(frm);
 		render_findings_summary(frm);
 		render_phase2_button(frm);
@@ -1238,6 +1239,55 @@ function render_retry_button(frm) {
 	});
 }
 
+// The statuses a session can stick in, the same list as _FORCE_STOP_STATUSES in optimus/api.py.
+const _FORCE_STOP_STATUSES = ["Recording", "Stopping", "Capturing Background Jobs", "Analyzing"];
+
+// Sessions whose Force Stop request is not answered yet. One request at a time for each.
+const _force_stopping = new Set();
+
+// Marks a stuck session as Failed so that Retry Analyze applies.
+function render_force_stop_button(frm) {
+	if (frm.is_new()) return;
+	if (!_FORCE_STOP_STATUSES.includes(frm.doc.status)) return;
+	if (!_can_act(frm)) return;
+	if (_force_stopping.has(frm.doc.session_uuid)) return;
+
+	frm.add_custom_button(__("Force Stop Session"), () => {
+		const message = frm.doc.status === "Recording"
+			? __("Use Stop on the floating widget if you can: it gives you the report directly. Force Stop ends the recording and marks the session as Failed. What was captured is kept and Retry Analyze builds the report.")
+			: __("Use this only if the session makes no progress. It is marked as Failed. What was captured is kept and Retry Analyze builds the report.");
+		frappe.confirm(message, () => _force_stop(frm));
+	});
+}
+
+function _force_stop(frm) {
+	const session_uuid = frm.doc.session_uuid;
+	// A double click on Yes gets here twice before the dialog has closed.
+	if (_force_stopping.has(session_uuid)) return;
+	_force_stopping.add(session_uuid);
+	frm.remove_custom_button(__("Force Stop Session"));
+	let stopped = false;
+	frappe.call({
+		method: "optimus.api.force_stop_session",
+		args: { session_uuid },
+		callback: (r) => {
+			if (!(r.message && r.message.stopped)) return;
+			stopped = true;
+			frappe.show_alert({
+				message: __("Session marked as Failed. Use Retry Analyze to build the report."),
+				indicator: "orange",
+			});
+			_reload_clean_form(frm);
+		},
+		// Runs after a success, a refusal and a lost connection.
+		always: () => {
+			_force_stopping.delete(session_uuid);
+			// Bring the button back for a later try, unless another session is open by now.
+			if (!stopped && frm.doc.session_uuid === session_uuid) render_force_stop_button(frm);
+		},
+	});
+}
+
 // v0.5.3: Regenerate Reports button. Re-renders the safe + raw HTML
 // from the stored session data without re-running the analyzer. Shown
 // on Ready / Failed sessions. Typical use: the report template was
@@ -1329,11 +1379,22 @@ const _ANALYZE_FAILED = /^Analysis failed \(([\p{L}\p{N}_]{1,80})\)\. Details ar
 const _ANALYZE_CAP = /^Scheduler is disabled and this session has (\d+) recordings, exceeding the inline analyze cap of (\d+)\. Re-enable the scheduler \(bench enable-scheduler\) and click Retry Analyze on this session's form view\.$/;
 const _JANITOR_TIMEOUT = "Analyze job timed out, crashed, or its analyze heartbeat lapsed (the optimus log names a failed or yielded heartbeat). The session owner, or anyone who can edit it, can use Retry Analyze; saved reports and retained input are kept.";
 const _SNAPSHOT_UNSAVED = "Recording snapshot could not be saved. Redis input was retained for Retry Analyze (up to 7 days); do not clear Recorder data.";
+const _FORCE_STOPPED = new RegExp("^Force Stop was used while this session was (" + _FORCE_STOP_STATUSES.join("|") + "), so no new report was made\\.$");
 
 function _retry_hint(can_act) {
 	return can_act
 		? __("Use Retry Analyze to run it again while its captured input is available.")
 		: __("Ask the session owner to run Retry Analyze.");
+}
+
+// The status named inside a reason, translated. One literal call each, so the string can be extracted.
+function _stuck_status_label(status) {
+	return {
+		"Recording": __("Recording"),
+		"Stopping": __("Stopping"),
+		"Capturing Background Jobs": __("Capturing Background Jobs"),
+		"Analyzing": __("Analyzing"),
+	}[status];
 }
 
 function _failure_reason_text(warnings, can_act) {
@@ -1348,6 +1409,11 @@ function _failure_reason_text(warnings, can_act) {
 	const cap = _ANALYZE_CAP.exec(warnings);
 	if (cap) {
 		return __("Scheduler is disabled and this session has {0} recordings, exceeding the inline analyze cap of {1}. Re-enable the scheduler (bench enable-scheduler).", [cap[1], cap[2]]) +
+			" " + _retry_hint(can_act);
+	}
+	const forced = _FORCE_STOPPED.exec(warnings);
+	if (forced) {
+		return __("Force Stop was used while this session was {0}, so no new report was made.", [_stuck_status_label(forced[1])]) +
 			" " + _retry_hint(can_act);
 	}
 	if (warnings === _JANITOR_TIMEOUT) {

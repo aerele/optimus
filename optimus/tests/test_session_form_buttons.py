@@ -10,12 +10,15 @@ from pathlib import Path
 
 import pytest
 
+from optimus import api
+
 SOURCE = Path(__file__).parents[1] / "optimus/doctype/optimus_session/optimus_session.js"
 
 SCRIPT = r"""
 const vm = require("node:vm"), fs = require("node:fs");
+let handlers;
 const ctx = {__: (t, a = []) => t.replace(/\{(\d+)\}/g, (_, n) => a[n]),
-  frappe: {ui: {form: {on: () => {}}}, realtime: {on: () => {}}, utils: {escape_html: (s) => s}}};
+  frappe: {ui: {form: {on: (doctype, h) => { handlers = h; }}}, realtime: {on: () => {}}, utils: {escape_html: (s) => s}}};
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
 let banner, hint;
@@ -49,6 +52,76 @@ for (const [status, name] of [["Recording", "other"], ["Failed", "other"], ["Rea
   open(status, name);
   out.reused[`${status}:${name}`] = {before, after: hint};
 }
+// Force Stop: every status a session can have, then a new form.
+out.force = {};
+for (const status of ["Recording", "Stopping", "Capturing Background Jobs", "Analyzing", "Ready", "Failed"]) {
+  for (const [name, onload] of Object.entries(onloads)) {
+    const labels = [];
+    const doc = {session_uuid: "s", status, phase_2_runs: []};
+    if (onload !== undefined) doc.__onload = onload;
+    ctx.render_force_stop_button({is_new: () => false, doc, add_custom_button: (label) => labels.push(label)});
+    out.force[`${status}:${name}`] = labels;
+  }
+}
+const fresh = [];
+ctx.render_force_stop_button({is_new: () => true, doc: {status: "Recording", __onload: onloads.allowed},
+  add_custom_button: (label) => fresh.push(label)});
+out.force["new form"] = fresh;
+// A click: the confirmation, the call and what happens to the form afterwards.
+out.clicks = {};
+for (const [name, status, dirty] of [["recording", "Recording", false], ["analyzing", "Analyzing", false], ["unsaved", "Stopping", true]]) {
+  const seen = {confirm: null, calls: [], reloads: 0, alerts: []};
+  let click;
+  ctx.frappe.confirm = (message, yes) => { seen.confirm = message; yes(); };
+  ctx.frappe.call = (opts) => { seen.calls.push([opts.method, opts.args]); opts.callback({message: {stopped: true}});
+    if (opts.always) opts.always(); };
+  ctx.frappe.show_alert = (alert) => seen.alerts.push(alert.message);
+  ctx.render_force_stop_button({is_new: () => false, is_dirty: () => dirty, reload_doc: () => { seen.reloads += 1; },
+    doc: {session_uuid: "s", status, __onload: onloads.allowed}, add_custom_button: (label, fn) => { click = fn; },
+    remove_custom_button: () => {}});
+  click();
+  out.clicks[name] = seen;
+}
+// One request at a time for each session. The fake server answers only when told to.
+out.guard = [];
+{
+  const sent = [];
+  let click, yes, shown;
+  ctx.frappe.confirm = (message, confirmed) => { yes = confirmed; };
+  ctx.frappe.call = (opts) => sent.push(opts);
+  ctx.frappe.show_alert = () => {};
+  const frm = {is_new: () => false, is_dirty: () => false, reload_doc: () => {},
+    add_custom_button: (label, fn) => { shown = true; click = fn; }, remove_custom_button: () => { shown = false; }};
+  // Frappe reuses the form object, and every open or refresh clears the buttons and renders them again.
+  const open = (session_uuid) => {
+    shown = false;
+    frm.doc = {session_uuid, status: "Analyzing", __onload: onloads.allowed};
+    ctx.render_force_stop_button(frm);
+  };
+  const confirm = () => { click(); yes(); };
+  // Frappe runs callback on a success only, then always. A refusal and a lost connection run always too.
+  const answer = (index, message) => {
+    const opts = sent[index];
+    if (!opts) return;
+    if (message) opts.callback({message});
+    if (opts.always) opts.always();
+  };
+  const step = (name) => out.guard.push([name, sent.map((opts) => opts.args.session_uuid).join(""), shown]);
+  open("a"); click(); yes(); yes(); step("two confirms");
+  open("a"); step("refresh while in flight");
+  open("b"); confirm(); step("another session sends");
+  open("a"); step("back while still in flight");
+  answer(0); step("refused");
+  confirm(); step("sends again after a refusal");
+  answer(2); confirm(); step("sends again after a lost connection");
+  // The form of "b" stays stale after its success, as it does with unsaved edits.
+  open("b"); answer(1, {stopped: true}); step("stopped");
+  answer(3); step("an answer for another session");
+  open("b"); confirm(); step("sends again after a success");
+}
+out.refresh = [];
+for (const name of Object.keys(ctx).filter((key) => /^(render|subscribe)_/.test(key))) ctx[name] = () => out.refresh.push(name);
+handlers.refresh({});
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -71,7 +144,8 @@ def _session_actions(labels):
 
 def test_viewer_without_can_act_gets_no_session_actions():
 	out = _render()
-	out.pop("reused")
+	for section in ("reused", "force", "clicks", "guard", "refresh"):
+		out.pop(section)
 	for key, rendered in out.items():
 		if key.rsplit(":", 1)[1] in VIEWERS:
 			assert _session_actions(rendered["labels"]) == set(), key
@@ -121,3 +195,47 @@ def test_retry_stays_offered_when_the_server_sent_no_retryable_list():
 	labels = _render()["Ready:Failed,Failed:unlisted"]["labels"]
 	assert "Retry next 2 line profiling runs" in labels
 	assert "Retry Line Profiling Analyze (run-a)" in labels
+
+
+def test_force_stop_is_offered_only_in_statuses_that_can_stick_to_those_who_can_act():
+	offered = {key for key, labels in _render()["force"].items() if "Force Stop Session" in labels}
+	assert offered == {
+		f"{status}:{who}" for status in api._FORCE_STOP_STATUSES for who in ("allowed", "spent", "unlisted")
+	}
+
+
+def test_force_stop_sends_one_request_at_a_time_for_each_session():
+	assert _render()["guard"] == [
+		# step, sessions sent so far, button shown
+		["two confirms", "a", False],
+		["refresh while in flight", "a", False],
+		["another session sends", "ab", False],
+		["back while still in flight", "ab", False],
+		["refused", "ab", True],
+		["sends again after a refusal", "aba", False],
+		["sends again after a lost connection", "abaa", False],
+		["stopped", "abaa", False],
+		["an answer for another session", "abaa", False],
+		["sends again after a success", "abaab", False],
+	]
+
+
+def test_refresh_renders_the_force_stop_button():
+	assert "render_force_stop_button" in _render()["refresh"]
+
+
+def test_force_stop_confirms_by_status_calls_the_server_and_keeps_unsaved_edits():
+	clicks = _render()["clicks"]
+	for name, seen in clicks.items():
+		assert seen["calls"] == [["optimus.api.force_stop_session", {"session_uuid": "s"}]], name
+	assert clicks["recording"]["confirm"] == (
+		"Use Stop on the floating widget if you can: it gives you the report directly. Force Stop ends the "
+		"recording and marks the session as Failed. What was captured is kept and Retry Analyze builds the report."
+	)
+	assert clicks["analyzing"]["confirm"] == (
+		"Use this only if the session makes no progress. It is marked as Failed. What was captured is kept "
+		"and Retry Analyze builds the report."
+	)
+	assert clicks["recording"]["reloads"] == clicks["analyzing"]["reloads"] == 1
+	assert clicks["unsaved"]["reloads"] == 0
+	assert any("unsaved edits were kept" in alert for alert in clicks["unsaved"]["alerts"])

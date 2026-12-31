@@ -44,6 +44,7 @@ _ACTION_LIMITS: dict[str, dict[str, int]] = {
 	"retry_phase2_analyze": {"limit": 5, "seconds": 60},
 	"regenerate_reports": {"limit": 30, "seconds": 60},
 	"retry_analyze": {"limit": 5, "seconds": 60},
+	"force_stop_session": {"limit": 5, "seconds": 60},
 	"download_pdf": {"limit": 20, "seconds": 60},
 	"export_session": {"limit": 20, "seconds": 60},
 }
@@ -543,8 +544,8 @@ def _stop_session(user: str, session_uuid: str, pointer: bool = True) -> tuple[s
 
 	Returns ``(docname, ran_inline)``: docname is None if no row matched;
 	ran_inline is True when the session is already finalized (analyze ran
-	synchronously or was rejected by the inline cap and marked Failed), False
-	when analyze will run async.
+	synchronously, the inline cap marked it Failed, or a Force Stop did right
+	after the claim and nothing was queued), False when analyze will run async.
 	"""
 	# v0.3.0: stop any in-flight pyinstrument session and clear capture
 	# state on this worker before flipping the active flag, so a previous
@@ -596,20 +597,53 @@ def _stop_session(user: str, session_uuid: str, pointer: bool = True) -> tuple[s
 			# drain window (up to background_job_wait_seconds, default 300s) and
 			# looks stuck. analyze.run keeps it here through the drain, then
 			# flips to "Analyzing" once the jobs finish / the window closes.
-			# safe_commit so the enqueued analyze worker can't read a stale
-			# "Stopping" if the request transaction commits late.
-			frappe.db.set_value(
-				"Optimus Session", docname, "status", "Capturing Background Jobs"
-			)
-			safe_commit()
+			# Committed at once, so the enqueued analyze worker can't read a
+			# stale "Stopping" if the request transaction commits late.
+			_in_own_transaction(lambda: frappe.db.set_value(
+				"Optimus Session", {"name": docname, "status": "Stopping"}, "status", "Capturing Background Jobs"
+			))
 	except Exception:
 		frappe.log_error(title="optimus set draining window")
+
+	# Nothing is left to analyze then. The inline cap must not replace the reason either.
+	if _force_stopped_since_claim(docname):
+		return docname, True
 
 	# v0.5.0: inline safety cap + scheduler fallback are both inside
 	# _enqueue_analyze now, so every inline-path caller (stop,
 	# retry_analyze, janitor) gets the same protection uniformly.
 	ran_inline = _enqueue_analyze(session_uuid, docname=docname)
 	return docname, ran_inline
+
+
+def _force_stopped_since_claim(docname: str) -> bool:
+	"""True when a Force Stop ended the session after Stop claimed it, read under the row lock.
+
+	False when the read fails. Stop then queues analyze, which rechecks the status under its own
+	lock, so the session is not left in Stopping with nothing queued."""
+	try:
+		status = _in_own_transaction(
+			lambda: frappe.db.get_value("Optimus Session", docname, "status", for_update=True)
+		)
+	except Exception:
+		frappe.log_error(title="optimus stop status recheck")
+		return False
+	return status == "Failed"
+
+
+def _in_own_transaction(operation):
+	"""Commit, then run ``operation`` in a short transaction of its own, retrying a conflict.
+
+	Publishing the stop event reads the row. Under that older snapshot a locked read or a filtered
+	write raises once another request has changed the row."""
+	from optimus import sql_work
+
+	return sql_work.retry(
+		operation,
+		framework=frappe,
+		retry_lock_waits=False,  # a click does not wait out a second lock timeout
+		transaction=lambda op: sql_work.transaction(op, commit=safe_commit, rollback=frappe.db.rollback),
+	)
 
 
 def _publish_session_event(
@@ -1607,6 +1641,45 @@ def retry_analyze(session_uuid: str) -> dict:
 		"ran_inline": ran_inline,
 		"status": final_status,
 	}
+
+
+# The statuses a session can stick in: Recording and the ones analyze still works on. The session
+# form keeps the same list (optimus_session.js).
+_FORCE_STOP_STATUSES = ("Recording", *_PILL_TRANSIENT_STATUSES)
+
+
+@frappe.whitelist(methods=["POST"])
+def force_stop_session(session_uuid: str) -> dict:
+	"""Mark a stuck session as Failed so that Retry Analyze applies. What was captured is kept.
+
+	Needs no scheduler and no worker. Refused only while an analysis is processing the captured
+	data, which is when it holds the single-flight flag. A run that only waits, for background jobs
+	or for another analysis, can be stopped. Permission: ``_session_action_gate``, as for Retry
+	Analyze.
+	"""
+	ref = _session_action_gate(
+		session_uuid,
+		action="force_stop_session",
+		statuses=_FORCE_STOP_STATUSES,
+		status_hint=_("Force Stop only ends a session that has not finished. This one is {0}."),
+	)
+	ratelimit.enforce_user_rate_limit("force_stop_session", **_ACTION_LIMITS["force_stop_session"])
+
+	from optimus import ai_jobs, analyze
+
+	if analyze.is_singleflight_holder(ref.session_uuid):
+		frappe.throw(
+			_("This session is still being analyzed. If it does not finish, try again in {0} minutes.").format(
+				analyze._SINGLEFLIGHT_TTL_SECONDS // 60
+			),
+			frappe.ValidationError, title=_("Optimus"),
+		)
+	if not ai_jobs.force_stop_session(ref.docname, ref.session_uuid,
+			requested_by=frappe.session.user, statuses=_FORCE_STOP_STATUSES):
+		frappe.throw(_("The session changed before Force Stop. Reload it and try again."),
+			frappe.ValidationError, title=_("Optimus"))
+	analyze._publish_session_event("optimus_session_failed", session_uuid=ref.session_uuid, docname=ref.docname)
+	return {"stopped": True, "session_uuid": ref.session_uuid, "docname": ref.docname, "status": "Failed"}
 
 
 def _render_session_report(docname: str) -> dict:

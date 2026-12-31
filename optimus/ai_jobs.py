@@ -1657,12 +1657,37 @@ def prepare_analyze_retry(docname, session_uuid, *, requested_by):
 			now=_now(), stopped_captures=captures, cancelled_refreshes=cancelled)
 		return changed, captures, cancelled
 	changed, captures, cancelled = _retry_sql(reserve)
+	_finish_optional_work(docname, captures, cancelled)
+	return changed
+
+
+def force_stop_session(docname, session_uuid, *, requested_by, statuses):
+	"""Called after the action gate. Marks a stuck session Failed, then does what only Redis can.
+
+	Recordings, meta and pending jobs stay because Retry Analyze needs them. False when the session
+	left ``statuses`` in the meantime and nothing changed."""
+	def reserve():
+		captures, cancelled = [], []
+		row = store.force_stop(docname, session_uuid, statuses=statuses, requested_by=requested_by,
+			now=_now(), stopped_captures=captures, cancelled_refreshes=cancelled)
+		return row, captures, cancelled
+	row, captures, cancelled = _retry_sql(reserve)
+	if not row:
+		return False
+	problem = _clear_recording_pointer(row.get("user"), session_uuid)
+	if problem:
+		safe_call.log_error_line(f"optimus force stop {session_uuid}: {problem}")
+	_finish_optional_work(docname, captures, cancelled)
+	return True
+
+
+def _finish_optional_work(docname, captures, cancelled):
+	"""After the commit: stop the line profiling captures and log the cancelled refreshes."""
 	if captures:
 		from optimus.line_profile.jobs import stop_captures
 		stop_captures(captures)
 	for run in cancelled:
 		_isolated(lambda: _note_ending(run, docname))
-	return changed
 
 
 def validate_session_accounting(doc):
@@ -1698,18 +1723,26 @@ def _guarded_cleanup_step(step, failed: str) -> str | None:
 	return problem
 
 
-def _end_deleted_recording(user: str, session_uuid: str) -> None:
-	"""Clear the pointer to a deleted session, then drop its captured requests, as two steps."""
-	from optimus import analyze, session
-
-	title = f"optimus deleted session recording {session_uuid}"
+def _clear_recording_pointer(user: str, session_uuid: str) -> str | None:
+	"""Clear the user's recording pointer only while it names ``session_uuid``. Returns the
+	problem to log, or None."""
+	from optimus import session
 
 	def clear() -> str | None:
 		if session.clear_active_session_if(user, session_uuid) is None:
 			return "the recording pointer kept changing"
 		return None
 
-	problem = _guarded_cleanup_step(clear, "clearing the recording pointer raised")
+	return _guarded_cleanup_step(clear, "clearing the recording pointer raised")
+
+
+def _end_deleted_recording(user: str, session_uuid: str) -> None:
+	"""Clear the pointer to a deleted session, then drop its captured requests, as two steps."""
+	from optimus import analyze, session
+
+	title = f"optimus deleted session recording {session_uuid}"
+
+	problem = _clear_recording_pointer(user, session_uuid)
 	if problem:
 		safe_call.log_error_line(f"{title}: {problem}; the user keeps recording until they click Stop")
 	problem = _guarded_cleanup_step(

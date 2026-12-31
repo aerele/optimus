@@ -22,6 +22,8 @@ test("failed event clears analyzing", () => {
 	assert.strictEqual(r.ui.label, "Analyze failed");
 	assert.strictEqual(r.alert.indicator, "red");
 	assert.strictEqual(r.ui.tone, "failed");
+	// The session says why. A Force Stop logs no error and not every user can read the Error Log.
+	assert.strictEqual(r.alert.message, "Profiler analyze failed, open the session for details");
 });
 
 test("phase 2 ready/failed clear analyzing and drop the run", () => {

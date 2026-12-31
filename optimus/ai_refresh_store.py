@@ -19,6 +19,7 @@ failure of it is logged and the outcome still commits, so the run's
 """
 
 import hashlib
+import json
 
 import frappe
 
@@ -842,6 +843,40 @@ def prepare_analyze_retry(docname, session_uuid, *, requested_by, now, stopped_c
 	parent = _read("Optimus Session", docname, lock=True)
 	if not parent or parent.get("session_uuid") != session_uuid or parent.get("status") != "Failed":
 		return False
+	_end_optional_work(parent, requested_by=requested_by, now=now,
+		line_profile_warning="Line profiling stopped because profiling analysis was restarted.",
+		stopped_captures=stopped_captures, cancelled_refreshes=cancelled_refreshes)
+	frappe.db.set_value("Optimus Session", docname, {"status": "Stopping", "analyzer_warnings": None})
+	return True
+
+
+# Stored on a force stopped session. The session form matches and translates it (optimus_session.js).
+FORCE_STOP_WARNING = "Force Stop was used while this session was {0}, so no new report was made."
+
+
+def force_stop(docname, session_uuid, *, statuses, requested_by, now, stopped_captures=None, cancelled_refreshes=None):
+	"""Mark a session that is stuck in one of ``statuses`` as Failed and end its optional work in the
+	same transaction. Returns the row as it was, or None when nothing was written."""
+	from frappe.utils import now_datetime
+
+	parent = _read("Optimus Session", docname, lock=True)
+	if not parent or parent.get("session_uuid") != session_uuid or parent.get("status") not in statuses:
+		return None
+	_end_optional_work(parent, requested_by=requested_by, now=now,
+		line_profile_warning="Line profiling stopped because Force Stop was used on the session.",
+		stopped_captures=stopped_captures, cancelled_refreshes=cancelled_refreshes)
+	frappe.db.set_value("Optimus Session", docname, {
+		"status": "Failed",
+		"stopped_at": parent.get("stopped_at") or now_datetime(),
+		"analyzer_warnings": FORCE_STOP_WARNING.format(parent["status"]),
+	})
+	return parent
+
+
+def _end_optional_work(parent, *, requested_by, now, line_profile_warning, stopped_captures, cancelled_refreshes):
+	"""Cancel the session's active AI refresh and fail its live line profiling runs, in the
+	caller's transaction, which holds the lock on ``parent``."""
+	docname = parent["name"]
 	run_id = frappe.db.get_value(RUN, {"active_session": docname}, "name")
 	if run_id:
 		cancelled = cancel(run_id, docname=docname, now=now, cancelled_by=requested_by)
@@ -855,10 +890,8 @@ def prepare_analyze_retry(docname, session_uuid, *, requested_by, now, stopped_c
 			stopped_captures.append((child["run_uuid"], child.get("recording_user") or parent.get("user")))
 		frappe.db.set_value("Optimus Phase Two Run", child["name"], {
 			"status": "Failed", "analyze_dispatch_pending": 0,
-			"warnings_json": '["Line profiling stopped because profiling analysis was restarted."]',
+			"warnings_json": json.dumps([line_profile_warning]),
 		}, update_modified=False)
-	frappe.db.set_value("Optimus Session", docname, {"status": "Stopping", "analyzer_warnings": None})
-	return True
 
 
 def delete_session_journal(docname, session_uuid):

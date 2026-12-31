@@ -46,6 +46,7 @@ SINK_NAMES = frozenset({
 })
 SINK_ATTRS = frozenset({
 	("ai_jobs", "start_refresh"), ("ai_jobs", "cancel_refresh"), ("ai_jobs", "prepare_analyze_retry"),
+	("ai_jobs", "force_stop_session"),
 	("frappe.db", "set_value"), ("frappe.db", "sql"), ("frappe.db", "delete"), ("frappe", "enqueue"),
 	("frappe.cache", "set_value"), ("frappe.cache", "rpush"),
 	("_lp_capture", "start_line_profile_pass"), ("_lp_capture", "stop_line_profile_pass"),
@@ -222,6 +223,7 @@ def test_gated_registry_is_the_reviewed_set():
 	"cancel_ai_refresh": "_session_action_gate",
 		"regenerate_reports": "_session_action_gate",
 		"retry_analyze": "_session_action_gate",
+		"force_stop_session": "_session_action_gate",
 		"start_line_profile_pass": "_session_action_gate",
 		"stop_line_profile_pass": "_phase2_run_gate",
 		"retry_phase2_analyze": "_phase2_run_gate",

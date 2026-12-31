@@ -75,9 +75,14 @@ class FakeDB:
 
 	def set_value(self, doctype, name, values, value=None):
 		updates = values if isinstance(values, dict) else {values: value}
+		# As in Frappe, ``name`` is a docname or a filter dict.
+		filters = name if isinstance(name, dict) else {"name": name}
 		for row in self.rows.values():
-			if row["name"] == name:
+			if all(row.get(key) == expected for key, expected in filters.items()):
 				row.update(updates)
+
+	def rollback(self):
+		pass
 
 
 class FakeDoc:
@@ -263,14 +268,154 @@ class TestStop:
 		monkeypatch.setattr(api.time, "time", lambda: 1000.0)
 		# Record the status each commit makes durable: the enqueued analyze worker must not
 		# read a stale "Stopping", so the new status has to be committed the moment it is set.
-		committed = []
-		monkeypatch.setattr(api, "safe_commit", lambda: committed.append(env.db.rows["u1"]["status"]))
+		steps, write = [], env.db.set_value
+
+		def set_value(doctype, name, *args):
+			write(doctype, name, *args)
+			if isinstance(name, dict):
+				steps.append("drain write")
+
+		monkeypatch.setattr(env.db, "set_value", set_value)
+		monkeypatch.setattr(api, "safe_commit", lambda: steps.append(env.db.rows["u1"]["status"]))
 		api.stop()
 
 		assert env.db.rows["u1"]["status"] == "Capturing Background Jobs"
-		assert committed.count("Capturing Background Jobs") == 1
+		assert steps[steps.index("drain write") + 1] == "Capturing Background Jobs"
 		# deadline = wait + 60s analyze grace
 		assert env.store.draining["u1"] == 1090.0
+
+	@pytest.mark.parametrize("inline", [False, True])
+	@pytest.mark.parametrize("jobs_pending", [False, True])
+	def test_a_force_stop_right_after_the_claim_stays_failed(self, env, monkeypatch, inline, jobs_pending):
+		# The oversized inline case would replace the Force Stop reason with the cap's.
+		_scheduler(monkeypatch, disabled=inline)
+		_bg_wait(monkeypatch, 30)
+		env.store.recordings = 51
+		env.store.active["alice@example.com"] = "u1"
+		_row(env)
+		locked, read = [], env.db.get_value
+
+		def get_value(*args, **kwargs):
+			if kwargs.get("for_update"):
+				locked.append(args[1:3])
+			return read(*args, **kwargs)
+
+		monkeypatch.setattr(env.db, "get_value", get_value)
+
+		def force_stop(*args, **kwargs):
+			env.db.rows["u1"].update(status="Failed", analyzer_warnings="force stopped")
+
+		# The other request commits between the claim and the next write.
+		if jobs_pending:
+			env.store.pending["u1"] = ["job-1"]
+			monkeypatch.setattr(env.store, "set_draining", force_stop)
+		else:
+			monkeypatch.setattr(api, "_publish_session_event", force_stop)
+
+		out = api.stop()
+
+		# Read under the row lock, so an older snapshot of the request cannot hide the Force Stop.
+		assert ("OPT-1", "status") in locked
+		assert env.db.rows["u1"]["status"] == "Failed"
+		assert env.db.rows["u1"]["analyzer_warnings"] == "force stopped"
+		assert env.enqueued == []
+		assert out["stopped"] is True and out["ran_inline"] is True and out["status"] == "Failed"
+
+	@pytest.mark.parametrize("jobs_pending", [False, True])
+	def test_each_guarded_statement_of_stop_starts_a_fresh_transaction(self, env, monkeypatch, jobs_pending):
+		# Publishing reads the row, which opens a snapshot. Under it a locked read or a
+		# filtered write raises once another request has changed the row.
+		_scheduler(monkeypatch, disabled=False)
+		_bg_wait(monkeypatch, 30)
+		if jobs_pending:
+			env.store.pending["u1"] = ["job-1"]
+		env.store.active["alice@example.com"] = "u1"
+		_row(env)
+		log = []
+		read, write = env.db.get_value, env.db.set_value
+
+		def get_value(*args, **kwargs):
+			if kwargs.get("for_update"):
+				log.append("locked read")
+			return read(*args, **kwargs)
+
+		def set_value(doctype, name, *args):
+			if isinstance(name, dict):
+				log.append("filtered write")
+			write(doctype, name, *args)
+
+		monkeypatch.setattr(env.db, "get_value", get_value)
+		monkeypatch.setattr(env.db, "set_value", set_value)
+		monkeypatch.setattr(api, "safe_commit", lambda: log.append("commit"))
+		monkeypatch.setattr(api, "_publish_session_event", lambda *a, **kw: log.append("publish"))
+
+		api.stop()
+
+		log = log[log.index("publish"):]
+		guarded = [i for i, step in enumerate(log) if step in ("filtered write", "locked read")]
+		assert [log[i] for i in guarded] == ["filtered write"] * jobs_pending + ["locked read"]
+		for i in guarded:
+			assert (log[i - 1], log[i + 1]) == ("commit", "commit"), log
+
+	def test_a_force_stop_that_conflicts_with_the_locked_read_is_read_again(self, env, monkeypatch):
+		_scheduler(monkeypatch, disabled=False)
+		env.store.active["alice@example.com"] = "u1"
+		_row(env)
+		read, attempts = env.db.get_value, []
+
+		def get_value(doctype, filters, fieldname=None, **kwargs):
+			if kwargs.get("for_update") and fieldname == "status":
+				attempts.append(1)
+				if len(attempts) == 1:
+					env.db.rows["u1"]["status"] = "Failed"
+					raise RuntimeError(1020, "Record has changed since last read")
+			return read(doctype, filters, fieldname, **kwargs)
+
+		monkeypatch.setattr(env.db, "get_value", get_value)
+
+		out = api.stop()
+
+		assert len(attempts) == 2
+		assert env.enqueued == []
+		assert out["status"] == "Failed"
+
+	# A lock wait has already waited the whole timeout, so a click does not wait for another.
+	@pytest.mark.parametrize("code, tries", [(1020, 3), (1205, 1)])
+	@pytest.mark.parametrize("statement", ["filtered write", "locked read"])
+	def test_stop_still_queues_analyze_when_a_conflict_does_not_clear(
+		self, env, monkeypatch, statement, code, tries
+	):
+		_scheduler(monkeypatch, disabled=False)
+		_bg_wait(monkeypatch, 30)
+		env.store.pending["u1"] = ["job-1"]
+		env.store.active["alice@example.com"] = "u1"
+		_row(env)
+		read, write, attempts, logged = env.db.get_value, env.db.set_value, [], []
+
+		def conflict():
+			attempts.append(1)
+			raise RuntimeError(code, "conflict")
+
+		def get_value(doctype, filters, fieldname=None, **kwargs):
+			if statement == "locked read" and kwargs.get("for_update") and fieldname == "status":
+				conflict()
+			return read(doctype, filters, fieldname, **kwargs)
+
+		def set_value(doctype, name, *args):
+			if statement == "filtered write" and isinstance(name, dict):
+				conflict()
+			write(doctype, name, *args)
+
+		monkeypatch.setattr(env.db, "get_value", get_value)
+		monkeypatch.setattr(env.db, "set_value", set_value)
+		monkeypatch.setattr(api.frappe, "log_error", lambda *a, **kw: logged.append(kw.get("title")))
+
+		out = api.stop()
+
+		assert len(attempts) == tries
+		assert len(env.enqueued) == 1
+		assert out["stopped"] is True and out["ran_inline"] is False
+		assert len(logged) == 1
 
 	def test_no_pending_jobs_means_no_draining_window(self, env, monkeypatch):
 		_scheduler(monkeypatch, disabled=False)
