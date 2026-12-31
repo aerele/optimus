@@ -9,6 +9,7 @@ is token-preserving (so EXPLAIN still parses it), and a second pass changes
 nothing. Pure, no Frappe.
 """
 
+import json
 import time
 
 import pytest
@@ -98,6 +99,32 @@ def check(dialect, sql, absent, kept, extras=()):
 	assert run(out, dialect, extras)[0] == out, "not idempotent"
 	return out
 
+
+
+def _version_data(**changes):
+	"""A Version row's JSON as ``frappe.as_json`` writes it."""
+	return json.dumps(
+		{"added": [], "changed": [], "removed": [], "row_changed": [], **changes}, indent=1, sort_keys=True
+	)
+
+
+def _sql_text(dialect, text):
+	"""``text`` as the driver quotes it."""
+	if dialect == M:
+		text = text.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"').replace("'", "\\'")
+		return f"'{text}'"
+	quoted = text.replace("'", "''")
+	return f"'{quoted}'"
+
+
+_HEADER_ROW = {"doctype": "Webhook Header", "key": "X-Auth", "name": "ab12", "parentfield": "webhook_headers"}
+_WEBHOOK_VERSIONS = (
+	_version_data(row_changed=[["webhook_headers", 0, "ab12", [["value", "old" + S, "new" + S]]]]),
+	_version_data(
+		added=[["webhook_headers", {**_HEADER_ROW, "value": "new" + S}]],
+		removed=[["webhook_headers", {**_HEADER_ROW, "value": "old" + S}]],
+	),
+)
 
 HEX = S[:4].encode().hex()
 CASES = [
@@ -221,14 +248,14 @@ CASES = [
 	(
 		M,
 		f"INSERT INTO `tabWebhook Header` (`name`,`key`,`value`) VALUES ('h1','Authorization','Bearer {S}'),('h2','Accept','KEEP1')",
-		[S],
-		["KEEP1", "'h1'"],
+		[S, "KEEP1"],
+		["'Accept'", "'h1'"],
 	),
 	(
 		M,
 		f"INSERT INTO `tabSMS Parameter` (`name`,`parameter`,`value`) VALUES ('p1','api_key','{S}'),('p2','sender','KEEP1')",
-		[S],
-		["KEEP1"],
+		[S, "KEEP1"],
+		["'sender'"],
 	),
 	(
 		M,
@@ -290,6 +317,45 @@ CASES = [
 	# string escapes per dialect
 	(P, f"SELECT 1 FROM t WHERE a = 'C:\\dir\\' AND password = '{S}'", [S], ["'C:\\dir\\'"]),
 	(M, f"SELECT 1 FROM t WHERE a = 'Pat O\\'Brien' AND password = '{S}'", [S], ["'Pat O\\'Brien'"]),
+	# rows Frappe names by the secret itself, so ``name`` holds the token or the code
+	*(
+		(dialect, sql.replace("`", quote), [S], kept)
+		for dialect, quote in ((M, "`"), (P, '"'))
+		for sql, kept in (
+			(f"SELECT * FROM `tabOAuth Bearer Token` WHERE `name`='{S}' ORDER BY `creation` DESC LIMIT 1", []),
+			(f"SELECT `scopes` FROM `tabOAuth Bearer Token` WHERE `tabOAuth Bearer Token`.`name` = '{S}'", []),
+			(f"SELECT `name` FROM `tabOAuth Bearer Token` WHERE `user`='KEEP1' AND `name` IN ('{S}', '{S}2')", ["KEEP1"]),
+			(f"SELECT 1 FROM `tabOAuth Bearer Token` WHERE '{S}' = `name` AND `status`='KEEP1'", ["KEEP1"]),
+			(f"SELECT 1 FROM `tabOAuth Bearer Token` WHERE `name` LIKE '{S}%' AND `status`='KEEP1'", ["KEEP1"]),
+			(f"UPDATE `tabOAuth Bearer Token` SET `status`='KEEP1' WHERE `name`='{S}'", ["KEEP1"]),
+			(f"DELETE FROM `tabOAuth Bearer Token` WHERE `name` IN ('{S}')", []),
+			(f"INSERT INTO `tabOAuth Bearer Token` (`name`,`client`) VALUES ('{S}','KEEP1'),('{S}2','KEEP2')", ["KEEP1", "KEEP2"]),
+			(f"SELECT `validity` FROM `tabOAuth Authorization Code` WHERE `name`='{S}'", []),
+			(f"UPDATE `tabOAuth Authorization Code` SET `validity`='KEEP1' WHERE `name`='{S}'", ["KEEP1"]),
+			(f"DELETE FROM `tabOAuth Authorization Code` WHERE `name`='{S}'", []),
+			(f"INSERT INTO `tabOAuth Authorization Code` (`name`,`client`) VALUES ('{S}','KEEP1')", ["KEEP1"]),
+		)
+	),
+	(
+		M,
+		"INSERT INTO `tabWebhook Header` (`name`,`key`,`value`,`parentfield`) VALUES "
+		f"('h1','Content-Type','KEEP1','webhook_headers'),('h2','Authorization','{S}','webhook_headers')",
+		[S],
+		["'Content-Type'"],
+	),
+	# a Webhook's Version row: header changes are ["value", old, new], which names no header
+	*(
+		(
+			dialect,
+			"INSERT INTO `tabVersion` (`name`,`ref_doctype`,`docname`,`data`) VALUES ('v1','Webhook','KEEP1',{})".replace(
+				"`", quote
+			).format(_sql_text(dialect, data)),
+			[S],
+			["'v1'", "'Webhook'", "'KEEP1'"],
+		)
+		for dialect, quote in ((M, "`"), (P, '"'))
+		for data in _WEBHOOK_VERSIONS
+	),
 ]
 
 UNCHANGED = [
@@ -311,6 +377,16 @@ UNCHANGED = [
 	(M, "SELECT 1 FROM t WHERE name = password AND a = 'KEEP'"),
 	(M, "SELECT 1 FROM t WHERE 5 = (SELECT x FROM tabUser WHERE api_key = %s)"),
 	(M, "SELECT 1 FROM t WHERE 5 IN (SELECT x FROM tabUser WHERE api_key = %s)"),
+	# ``name`` is an ordinary column everywhere else, and so is the doctype's own name
+	(M, "SELECT * FROM `tabDocType` WHERE `name`='OAuth Bearer Token' AND `password`=%s"),
+	(M, "SELECT * FROM `tabToken Cache` WHERE `name`='KEEP-a@b.c'"),
+	# Version rows that hold no webhook header keep their values
+	(M, "INSERT INTO `tabVersion` (`name`,`ref_doctype`,`data`) VALUES ('v1','Token Cache',{})".format(
+		_sql_text(M, _version_data(changed=[["value", "KEEP1", "KEEP2"]])))),
+	(M, "INSERT INTO `tabVersion` (`name`,`ref_doctype`,`data`) VALUES ('v1','Webhook',{})".format(
+		_sql_text(M, _version_data(changed=[["request_url", "KEEP1", "KEEP2"]])))),
+	(M, "INSERT INTO `tabVersion` (`name`,`ref_doctype`,`data`) VALUES ('v1','Item Attribute',{})".format(
+		_sql_text(M, _version_data(row_changed=[["item_attribute_values", 0, "a1", [["value", "KEEP1", "KEEP2"]]]])))),
 ]
 
 
@@ -337,6 +413,13 @@ def test_masked_text_for_a_few_cases_is_exact():
 	assert run(f"UPDATE t SET `bank_ac_no` = CASE WHEN a=1 THEN '{S}' ELSE `bank_ac_no` END")[0] == (
 		f"UPDATE t SET `bank_ac_no` = CASE WHEN a=1 THEN {R} ELSE `bank_ac_no` END"
 	)
+
+
+def test_the_ai_gate_sees_a_webhook_version_row():
+	"""A stored query of an older analysis is not sent to the AI provider as it is."""
+	sql = f"INSERT INTO `tabVersion` (`data`) VALUES ({_sql_text(M, _WEBHOOK_VERSIONS[0])})"
+	assert redaction.sql_names_hit(sql)
+	assert not redaction.sql_names_hit("INSERT INTO `tabVersion` (`data`) VALUES ('{}')")
 
 
 def test_comments_become_one_space():

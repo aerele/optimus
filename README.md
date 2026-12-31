@@ -169,13 +169,21 @@ redacted: SQL literals, URLs and stack traces are all in the file.
 
 | Aspect | Behavior |
 |---|---|
-| SQL literals | Preserved verbatim, except values of columns in the default sensitive list and in *Sensitive SQL Columns*, which are redacted at capture |
+| SQL literals | Preserved verbatim, except values of columns in the default sensitive list and in *Sensitive SQL Columns*, the row names of OAuth tokens and authorization codes (Frappe names those rows by the secret) and webhook header values in a Webhook's change history, which are redacted at capture |
 | Headers + form data | Values under sensitive keys (`Authorization`, `Cookie`, CSRF, anything matching `password\|secret\|token\|api[-_]?key\|...`) become `<REDACTED:keyname>` at capture (SQL literals of sensitive columns become `'<REDACTED>'`) |
 | User notes | bleach-sanitized HTML (strips `<script>`, `onclick`, `javascript:` URLs) |
 | Permission gate | `File.has_permission` hook: System Manager or the recording user (direct `/private/files` downloads bypass it, see above) |
 | Queries per action | Each query is listed with its callsite, and the function that issued it is shown underneath. Long names wrap, so they stay readable in full |
 | Self-contained | Yes: no CDN fonts, no external scripts, no `@import` (`test_report_a11y.py` and `tests_integration/test_safe_report_self_contained_on_real_bench.py`) |
 | PDF | Generated on request through the `download_pdf` API (there is no PDF button); once generated it is shown in the read-only **Report (PDF)** field |
+
+Some rows keep a value beside a name that you type: webhook headers, SMS gateway parameters,
+Connected App query parameters and Currency Exchange request parameters. No list of names can say
+which of these values are secret, so all of them are masked at capture, in SQL and in form data,
+including harmless ones such as `Content-Type`. The request headers that Webhook Request Log and
+Integration Request store are masked in SQL. A custom table of your own with the same shape is masked
+only where a name is sensitive. Creating or updating one such row by its own REST URL sends no
+doctype, so its form data is masked only where a name is sensitive.
 
 ### Line profiling
 
