@@ -181,9 +181,9 @@ Some rows keep a value beside a name that you type: webhook headers, SMS gateway
 Connected App query parameters and Currency Exchange request parameters. No list of names can say
 which of these values are secret, so all of them are masked at capture, in SQL and in form data,
 including harmless ones such as `Content-Type`. The request headers that Webhook Request Log and
-Integration Request store are masked too. A custom table of your own with the same shape is masked
-only where a name is sensitive. A REST update of one such row by its own URL sends no doctype, so
-its form data is masked only where a name is sensitive.
+Integration Request store are masked in SQL. A custom table of your own with the same shape is masked
+only where a name is sensitive. Creating or updating one such row by its own REST URL sends no
+doctype, so its form data is masked only where a name is sensitive.
 
 ### Line profiling
 
