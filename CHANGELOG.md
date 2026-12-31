@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.261] - 2026-12-31
+
+### Fixed
+
+- Loops of `get_doc`, `save`, `insert`, `submit`, `delete_doc` and `db_set`, and some `get_all` loops, are now reported as N+1. They were left out because each call runs more than one kind of query.
+
+---
+
 ## [0.12.260] - 2026-12-31
 
 ### Changed

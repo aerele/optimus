@@ -21,7 +21,7 @@ from optimus.analyzers.base import (
 	short_filename,
 	walk_callsite,
 )
-from optimus.analyzers.orm_calls import PER_DOCUMENT, is_write_sql, loop_advice, orm_call
+from optimus.analyzers.orm_calls import PER_DOCUMENT, is_own_statement, is_write_sql, loop_advice, orm_call
 
 # v0.7.x M4: surface a P95 readout next to the consolidated total
 # when the sample is large enough to be meaningful. P95 of 3 hits
@@ -117,16 +117,16 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
 	findings = []
 	for (filename, lineno), bucket in callsite_groups.items():
 		variants: dict = bucket["variants"]
-		# v0.7.x: multi-variant N+1 ("Callsite ran X queries (N variants) at …")
-		# is suppressed the wording reads as jargon (developers don't think in
-		# "variants"), the fix hint is generic and the dominant variant is already
-		# surfaced elsewhere (top queries, table breakdown). Only single-variant
-		# "Same query ran N× at …" is actionable, so bail before any per-variant
-		# work when this callsite has more than one query shape. (A fan-out call
-		# site 10 different queries each run once is multi-variant too and is
-		# excluded here rather than by a separate per-variant max.)
-		if len(variants) > 1:
-			continue
+		# A line with several query shapes is reported only when a known ORM call loops there:
+		# frappe.get_doc() also loads child tables, and a first call loads the DocType. Which
+		# shapes repeat is unclear for direct SQL and for other Frappe functions.
+		variant_count = len(variants)
+		if variant_count > 1:
+			if is_framework_callsite(filename, tracked_apps=tracked_apps, installed_apps=installed_apps):
+				continue
+			variants = _own_loop(variants, min_occurrences, min_total_time)
+			if not variants:
+				continue
 
 		# The one query variant at this callsite (every bucket has ≥1 occurrence).
 		canonical_query, canonical_occurrences = next(iter(variants.items()))
@@ -216,6 +216,7 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
 			**({} if is_framework else {
 				"orm": _common_orm_call(canonical_occurrences, looping_actions),
 				"same_query": _same_query(canonical_occurrences, looping_actions),
+				"variant_count": variant_count,
 			}),
 		))
 
@@ -231,6 +232,26 @@ def _severity(count: int, total_time_ms: float) -> str:
 	if count >= MEDIUM_OCCURRENCES:
 		return "Medium"
 	return "Low"
+
+
+def _own_loop(variants: dict, min_occurrences: int, min_total_time: float) -> dict:
+	"""The shape a known ORM call repeats in one request, as {shape: occurrences}, or {}.
+
+	With several, a write comes first (``frappe.get_doc(...).save()`` is a save loop), then the costliest."""
+	best, best_rank = {}, (False, -1.0)
+	for normalized, occurrences in variants.items():
+		own = [
+			o for o in occurrences
+			if is_own_statement(
+				orm_call(o["call"].get("stack"), o["callsite"]), o["call"].get("stack"), o["callsite"], normalized
+			)
+		]
+		counts = Counter(o["action_idx"] for o in own)
+		looping = [o["duration"] for o in own if counts[o["action_idx"]] >= min_occurrences]
+		rank = (is_write_sql(normalized), sum(looping))
+		if looping and rank[1] >= min_total_time and rank > best_rank:
+			best, best_rank = {normalized: own}, rank
+	return best
 
 
 def _common_orm_call(occurrences: list, looping_actions: set) -> str | None:
@@ -284,6 +305,7 @@ def _build_user_finding(
 	action_idx: int,
 	orm: str | None = None,
 	same_query: bool = False,
+	variant_count: int = 1,
 ) -> dict:
 	"""User-code N+1 finding severity by loop size & the loop's own time, with a fix hint."""
 	write = is_write_sql(normalized)
@@ -310,6 +332,8 @@ def _build_user_finding(
 	)
 	if write or orm in PER_DOCUMENT:
 		tail = "This is usually a Python loop that writes its rows one at a time."
+	if variant_count > 1:
+		tail += " The same line also runs other queries, which are not counted here."
 	# A sub-1ms loop (only reachable when the min-time gate is configured below
 	# the 20ms default) would render as a misleading "0ms" say "<1ms" instead.
 	# Guard on ``>= 1`` not ``>= 0.5``: f"{0.5:.0f}" is "0" (round-half-to-even),
@@ -361,11 +385,9 @@ def _build_user_finding(
 				"occurrences": total_count,
 				"loop_count": loop_count,
 				"run_count": run_count,
-				# Single-variant is the only shape emitted (multi-variant bails
-				# upstream); kept in the JSON for schema stability.
-				"variant_count": 1,
+				# How many query shapes the line runs; only the loop's own one is reported.
+				"variant_count": variant_count,
 				"p95_ms": round(p95_ms, 2) if p95_ms is not None else None,
-				# The one query shape at this callsite (multi-variant is suppressed).
 				"sample_queries": [normalized],
 				"total_time_ms": round(total_time, 2),
 				# No session-wide "~X each": for a bimodal loop (loop hits + unrelated

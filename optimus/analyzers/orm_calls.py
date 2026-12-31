@@ -71,6 +71,51 @@ def orm_call(stack, callsite) -> str | None:
 	return "sql"
 
 
+# Work Frappe does around a list read: loading the DocType, its columns or the user's permissions.
+_SETUP_FILE_RE = re.compile(r"(?:^|/)frappe/(?:model/meta|permissions)\.py$")
+_SETUP_FUNCTIONS = frozenset({
+	"get_controller", "import_controller", "get_table_columns", "get_db_table_columns", "is_virtual_doctype",
+})
+# The frames between a write call and the document's own statement. Any other frame means that the
+# statement belongs to a hook, a log, an attachment or another document.
+_WRITE_PATH = _WRAPPERS | {
+	"insert", "save", "_save", "submit", "_submit", "cancel", "_cancel", "db_insert", "db_update", "update_single",
+	"delete", "delete_doc", "delete_from_table", "db_set", "set_value", "set_single_value", "execute_query", "sql",
+}
+_CHILD_ROW_RE = re.compile(r"\bparent(?:field|type)\b", re.I)
+_DELETE_RE = re.compile(r"\s*delete\b", re.I)
+_INSERT_RE = re.compile(r"\s*insert\b", re.I)
+_LOADS_DOCUMENT = frozenset({"get_doc", "get_last_doc", "get_cached_doc", "get_cached_value", "reload"})
+
+
+def is_own_statement(call: str | None, stack, callsite, sql) -> bool:
+	"""True if ``call`` runs ``sql`` once for each document or lookup.
+
+	One save of a document with 40 child rows, or of a settings page with 40 fields, runs one
+	statement 40 times from one line. Such a statement is not the call's own."""
+	if call not in READS | WRITES or not isinstance(sql, str):
+		return False
+	below = frames_below(stack, callsite)
+	functions = {f.get("function") for f in below if isinstance(f, dict) and isinstance(f.get("function"), str)}
+	if functions & _SETUP_FUNCTIONS or any(_SETUP_FILE_RE.search(_frame_filename(frame)) for frame in below):
+		return False
+	if call in _LOADS_DOCUMENT:
+		return "load_from_db" in functions and not _CHILD_ROW_RE.search(sql)
+	if call in READS:
+		return True
+	if not is_write_sql(sql) or functions - _WRITE_PATH or _CHILD_ROW_RE.search(sql):
+		return False
+	if call == "db.delete":
+		return True
+	if call in ("delete", "delete_doc"):
+		return "delete_from_table" in functions
+	if call in ("set_value", "set_single_value", "db_set"):
+		return not _INSERT_RE.match(sql)  # a settings page gets one INSERT per field
+	if "update_single" in functions:
+		return bool(_DELETE_RE.match(sql))
+	return bool(functions & {"db_insert", "db_update"})
+
+
 _LABELS = {
 	"sql": "frappe.db.sql()",
 	"qb": "the query builder",
