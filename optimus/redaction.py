@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import ItemsView, KeysView
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import NamedTuple
 from urllib.parse import quote, unquote_plus
 
@@ -229,24 +229,11 @@ def _redact_container(payload, extra_keys: tuple[str, ...], depth: int, walk: _W
 				out[k] = _redact(v, extra_keys, depth + 1, walk)
 		# Name / value rows (set_value args, webhook headers, API parameters): the secret
 		# sits under the value key, named by the other one.
-		header_row = out.get("doctype") == "Webhook Header"
 		for name_key, value_key in (("fieldname", "value"), *_KEY_VALUE_PAIRS):
 			name = out.get(name_key)
-			# set_value names the column "value", not the header, so its value is masked whatever it is.
-			header_secret = header_row and (
-				name == "value" if name_key == "fieldname" else is_secret_header_name(name)
-			)
-			if value_key in out and (is_sensitive_key(name, extra=extra_keys) or header_secret):
+			if value_key in out and is_sensitive_key(name, extra=extra_keys):
 				out[value_key] = f"<REDACTED:{name}>"
-		if header_row and "fieldname" in out:
-			out["fieldname"] = _edit_json(out["fieldname"], _mask_header_fields)
-		# bulk_update names a header row by docname only, so its value could be any secret.
-		if header_row and "value" in out and not {"key", "fieldname"} & out.keys():
-			out["value"] = "<REDACTED:value>"
-		if out.get("fieldname") == "webhook_headers" and "value" in out:
-			out["value"] = _edit_json(out["value"], _mask_header_rows)
-		if "webhook_headers" in out:
-			out["webhook_headers"] = _edit_json(out["webhook_headers"], _mask_header_rows)
+		_mask_typed_name_rows(out)
 		return out
 	items = [_redact(item, extra_keys, depth + 1, walk) for item in payload]
 	if isinstance(payload, list):
@@ -267,17 +254,51 @@ def _edit_json(value, edit):
 	return json.dumps(parsed) if edit(parsed) else value
 
 
-def _mask_header_rows(rows) -> bool:
-	"""A Webhook's header rows, which a REST create or update sends without their ``doctype``."""
+# Rows that keep a value beside a name the user types (a header, a request parameter). No list
+# of names can say which of them are secret, so every such value is masked.
+_TYPED_NAME_DOCTYPES = ("Webhook Header", "SMS Parameter", "Query Parameters", "Currency Exchange Settings Details")
+# The parent's child table fields for those rows, which a REST create or update sends without
+# their ``doctype``. Each maps to a key its rows must hold: ``parameters`` is a common name.
+_TYPED_NAME_TABLES = {
+	"webhook_headers": "value",
+	"query_parameters": "value",
+	"req_params": "value",
+	"parameters": "parameter",
+}
+
+
+def _mask_typed_name_rows(out: dict) -> None:
+	"""Mask the values of typed-name rows in ``out``, a redacted copy of one request dict."""
+	if out.get("doctype") in _TYPED_NAME_DOCTYPES:
+		if "fieldname" in out:
+			out["fieldname"] = _edit_json(out["fieldname"], _mask_row_fields)
+		# bulk_update names a row by docname only. set_value may name another column.
+		if "value" in out and out.get("fieldname") in (None, "value"):
+			_mask_row_value(out)
+	for table, required in _TYPED_NAME_TABLES.items():
+		edit = partial(_mask_rows, required=required)
+		if table in out:
+			out[table] = _edit_json(out[table], edit)
+		if out.get("fieldname") == table and "value" in out:
+			out["value"] = _edit_json(out["value"], edit)
+
+
+def _mask_row_value(row: dict) -> None:
+	name = row.get("key") or row.get("parameter")
+	row["value"] = f"<REDACTED:{name if isinstance(name, str) else 'value'}>"
+
+
+def _mask_rows(rows, *, required: str) -> bool:
 	changed = False
 	for row in rows if isinstance(rows, list) else ():
-		if isinstance(row, dict) and "value" in row and is_secret_header_name(row.get("key")):
-			row["value"], changed = f"<REDACTED:{row['key']}>", True
+		if isinstance(row, dict) and "value" in row and required in row:
+			_mask_row_value(row)
+			changed = True
 	return changed
 
 
-def _mask_header_fields(fields) -> bool:
-	"""The ``{column: value}`` form of set_value on a Webhook Header row."""
+def _mask_row_fields(fields) -> bool:
+	"""The ``{column: value}`` form of set_value on a typed-name row."""
 	if not isinstance(fields, dict) or "value" not in fields:
 		return False
 	fields["value"] = "<REDACTED:value>"
@@ -826,11 +847,33 @@ def _normalize_extras(extras) -> tuple[str, ...]:
 	return tuple(dict.fromkeys(extra for extra in cleaned if extra))
 
 
+# Tables that keep a value beside a name the user types, and the column that holds it.
+_TYPED_NAME_COLUMNS = (
+	*((f"tab{doctype}", "value") for doctype in _TYPED_NAME_DOCTYPES),
+	# Request headers logged as one JSON text of names and values.
+	("tabWebhook Request Log", "headers"),
+	("tabIntegration Request", "request_headers"),
+)
+# A parent's change history and deleted copy list those rows again, under these marks.
+_HISTORY_TABLES = ("tabVersion", "tabDeleted Document")
+_HISTORY_MARKS = ("webhook_headers", "query_parameters", "req_params", "SMS Settings")
+
+
+def _table_columns(sql: str) -> tuple[str, ...]:
+	"""Columns that hold a secret because of the tables ``sql`` names."""
+	if "tab" not in sql:
+		return ()
+	columns = [column for table, column in _TYPED_NAME_COLUMNS if table in sql]
+	if any(table in sql for table in _HISTORY_TABLES) and any(mark in sql for mark in _HISTORY_MARKS):
+		columns.append("value")
+	return tuple(dict.fromkeys(columns))
+
+
 class _Names:
 	"""The compiled name rules for one tuple of Settings extras."""
 
 	def __init__(self, extras):
-		extras = _normalize_extras(extras)
+		extras = self.extras = _normalize_extras(extras)
 		compound = "|".join(re.escape(name) for name in _COMPOUND_SQL_NAMES)
 		exact = "|".join(re.escape(name) for name in (*_EXACT_SQL_NAMES, *extras))
 		parts = _NAME_PARTS_MAX
@@ -918,8 +961,14 @@ class _Names:
 			start = tail.find("_", start) + 1
 		return False
 
+	def including(self, columns: tuple[str, ...]) -> _Names:
+		"""These names plus ``columns``."""
+		return _names((*self.extras, *columns)) if columns else self
+
 	def hit(self, sql: str) -> bool:
 		lower = _fold(sql) if "-" in sql or " " in sql else sql.lower()
+		if any(column in lower for column in _table_columns(sql)):
+			return True
 		if any(name in lower for name in self.long):
 			return True
 		if any(name in lower for name in self.short) and self.short_boundary.search(lower):
@@ -1071,7 +1120,8 @@ class _Masker:
 	"""Finds the spans to replace and builds the output, or the all-literals-masked fallback."""
 
 	def __init__(self, sql, tokens, dialect, names):
-		self.sql, self.tokens, self.dialect, self.names = sql, tokens, dialect, names
+		self.sql, self.tokens, self.dialect = sql, tokens, dialect
+		self.names = names.including(_table_columns(sql))
 		self.sig = [token for token in tokens if token[0] != "cm"]
 		self.kinds = [kind for kind, _, _ in self.sig]
 		self.text = [sql[start:end] for _, start, end in self.sig]

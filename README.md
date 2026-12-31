@@ -177,6 +177,13 @@ redacted: SQL literals, URLs and stack traces are all in the file.
 | Self-contained | Yes: no CDN fonts, no external scripts, no `@import` (`test_report_a11y.py` and `tests_integration/test_safe_report_self_contained_on_real_bench.py`) |
 | PDF | Generated on request through the `download_pdf` API (there is no PDF button); once generated it is shown in the read-only **Report (PDF)** field |
 
+Some rows keep a value beside a name that you type: webhook headers, SMS gateway parameters,
+Connected App query parameters and Currency Exchange request parameters. No list of names can say
+which of these values are secret, so all of them are masked at capture, in SQL and in form data,
+including harmless ones such as `Content-Type`. The request headers that Webhook Request Log and
+Integration Request store are masked too. A custom table of your own with the same shape is masked
+only where a name is sensitive.
+
 ### Line profiling
 
 The default capture (the normal profile) tells you _which functions_ are hot. Line

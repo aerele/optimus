@@ -12,8 +12,10 @@ versions may contain breaking changes see migration notes below).
 
 ### Fixed
 
-- Privacy: secrets saved as a name and a value in separate fields, such as webhook headers and API parameters, are now masked in recorded form data. This includes webhooks saved through the REST API, `set_value` and bulk updates of webhook header values.
-- Privacy: webhook header values are now also masked in the change history that Frappe writes when a Webhook is saved, and OAuth access tokens and authorization codes are masked in recorded SQL, because Frappe names those rows by the secret itself. Sessions analyzed before this version can still hold these values: delete those sessions, or let Session Retention remove them.
+- Privacy: secrets saved as a name and a value in separate fields, such as API parameters and settings rows, are now masked in recorded form data when the name is a sensitive one.
+- Privacy: every webhook header value is now masked in recorded SQL and form data, whatever the header is called, so `Content-Type` values are masked too. The same applies to SMS gateway parameters, Connected App query parameters, Currency Exchange request parameters, the request headers that Webhook Request Log and Integration Request store, and the copies of these rows in a change history or a deleted document.
+- Privacy: OAuth access tokens and authorization codes are masked in recorded SQL, because Frappe names those rows by the secret itself.
+- Sessions analyzed before this version can still hold the values above: delete those sessions, or let Session Retention remove them.
 
 ## [0.12.197] - 2026-12-29
 

@@ -53,7 +53,7 @@ def test_a_secret_header_sent_without_a_row_doctype_is_masked(name, as_text):
 	out = redact_sensitive(payload)["webhook_headers"]
 
 	out = json.loads(out) if as_text else out
-	assert [row["value"] for row in out] == ["application/json", f"<REDACTED:{name}>"]
+	assert [row["value"] for row in out] == ["<REDACTED:Content-Type>", f"<REDACTED:{name}>"]
 	assert rows[1]["value"] == "S3CRET-R"
 
 
@@ -95,7 +95,7 @@ def test_set_value_of_a_webhooks_header_rows_is_masked(name, as_text):
 	out = redact_sensitive(payload)["value"]
 
 	out = json.loads(out) if as_text else out
-	assert [row["value"] for row in out] == ["application/json", f"<REDACTED:{name}>"]
+	assert [row["value"] for row in out] == ["<REDACTED:Content-Type>", f"<REDACTED:{name}>"]
 	assert rows[1]["value"] == "S3CRET-W"
 
 
@@ -109,7 +109,7 @@ def test_a_bulk_update_of_a_header_value_is_masked():
 
 	out = json.loads(redact_sensitive({"docs": json.dumps(docs)})["docs"])
 
-	assert [row["value"] for row in out] == ["<REDACTED:value>", "buy milk", "application/json"]
+	assert [row["value"] for row in out] == ["<REDACTED:value>", "buy milk", "<REDACTED:Content-Type>"]
 
 
 def test_an_ordinary_pair_is_left_alone():

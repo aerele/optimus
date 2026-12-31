@@ -248,14 +248,14 @@ CASES = [
 	(
 		M,
 		f"INSERT INTO `tabWebhook Header` (`name`,`key`,`value`) VALUES ('h1','Authorization','Bearer {S}'),('h2','Accept','KEEP1')",
-		[S],
-		["KEEP1", "'h1'"],
+		[S, "KEEP1"],
+		["'Accept'", "'h1'"],
 	),
 	(
 		M,
 		f"INSERT INTO `tabSMS Parameter` (`name`,`parameter`,`value`) VALUES ('p1','api_key','{S}'),('p2','sender','KEEP1')",
-		[S],
-		["KEEP1"],
+		[S, "KEEP1"],
+		["'sender'"],
 	),
 	(
 		M,
@@ -341,7 +341,7 @@ CASES = [
 		"INSERT INTO `tabWebhook Header` (`name`,`key`,`value`,`parentfield`) VALUES "
 		f"('h1','Content-Type','KEEP1','webhook_headers'),('h2','Authorization','{S}','webhook_headers')",
 		[S],
-		["'KEEP1'"],
+		["'Content-Type'"],
 	),
 	# a Webhook's Version row: header changes are ["value", old, new], which names no header
 	*(
