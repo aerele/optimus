@@ -5,7 +5,10 @@
 
 import inspect
 import json
+import sys
 from types import SimpleNamespace
+
+import pytest
 
 from optimus import api, call_tree_store
 from optimus.tests.call_tree_fakes import URL, FakeFiles, marker
@@ -109,6 +112,31 @@ def test_export_says_when_a_tree_was_left_unread_by_the_budget(monkeypatch):
 		"unavailable": True,
 		"reason": "saved_call_trees_too_large_together",
 	}
+
+
+def test_export_marks_a_tree_that_the_response_cannot_hold(monkeypatch):
+	tree = {"function": "<root>", "children": []}
+	monkeypatch.setattr(api, "_fits_in_a_json_response", lambda tree: False)
+
+	assert _exported_trees(monkeypatch, tree, [marker()]) == [
+		{"_overflow": True, "url": URL, "unavailable": True, "reason": "call_tree_too_deep_for_json"}
+	]
+
+
+@pytest.mark.parametrize("depth", [3, 480])
+def test_the_export_response_can_always_be_written_as_json(monkeypatch, depth):
+	node = '{"function": "f", "children": ['
+	content = node * depth + "]}" * depth
+
+	(exported,) = _exported_trees(monkeypatch, content, [marker()])
+
+	# Frappe 15 writes its response with json: two containers here, then the list and the action.
+	json.dumps({"message": {"actions": [{"call_tree": exported}]}})
+	# Python 3.10 and 3.11 count that nesting against the recursion limit, so the deep tree is
+	# left out there.
+	left_out = depth == 480 and sys.version_info < (3, 12)
+	assert (exported.get("reason") == "call_tree_too_deep_for_json") is left_out
+	assert left_out or exported["function"] == "f"
 
 
 def test_export_keeps_a_cut_tree_and_an_inline_tree_as_stored(monkeypatch):

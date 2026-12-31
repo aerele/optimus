@@ -12,6 +12,7 @@ the File can replace its content, so the content is not trusted.
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import frappe
 
@@ -21,6 +22,7 @@ from optimus import safe_call
 OVERFLOW_READ_BUDGET_BYTES = 32 * 1024 * 1024
 # How deep a tree read from a File may be. The analyzer's default node cap (500) keeps a tree
 # below this. The recursive readers of a tree then stay well inside Python's recursion limit.
+# Python 3.10 and 3.11 cannot parse or write JSON this deep, so there the parser stops first.
 MAX_TREE_DEPTH = 600
 _PRIVATE_PREFIX = "/private/files/"
 _NUMBER_KEYS = ("cumulative_ms", "self_ms", "hit_count")
@@ -116,13 +118,12 @@ class CallTrees:
 		# The row's size can be wrong, so the bytes that were read count, used or not.
 		budget, self._budget_left = self._budget_left, self._budget_left - len(content)
 		_check_size(len(content), budget)
-		tree = json.loads(content)
+		tree = _parse_json(content)
 		if not isinstance(tree, dict):
 			raise _Refused("not_a_json_object")
 		if not _has_tree_shape(tree):
 			raise _Refused("bad_tree_shape")
-		# A lone surrogate does not encode as UTF-8, so it would stop the report and the export.
-		json.dumps(tree, ensure_ascii=False).encode("utf-8")
+		_check_text(tree)
 		return tree
 
 
@@ -168,10 +169,39 @@ def session_trees(doc) -> tuple[list[dict], int, int]:
 	return trees, unreadable, over_budget
 
 
+def _parse_json(text):
+	"""``json.loads`` that does not depend on how deep the caller's stack is.
+
+	Python 3.10 and 3.11 count the nesting of JSON against the recursion limit, two levels for
+	each node of a tree. A tree that was written from a short stack can then fail to parse from
+	a longer one. A new thread starts with an empty stack, so that is where it is tried again."""
+	try:
+		return json.loads(text)
+	except RecursionError:
+		with ThreadPoolExecutor(max_workers=1) as pool:
+			return pool.submit(json.loads, text).result()
+
+
+def _check_text(tree) -> None:
+	"""Raise ``UnicodeEncodeError`` for a string anywhere in ``tree`` that does not encode as
+	UTF-8. A lone surrogate would stop the report and the export. The walk is iterative, so depth
+	cannot stop it."""
+	stack = [tree]
+	while stack:
+		value = stack.pop()
+		if isinstance(value, str):
+			value.encode("utf-8")
+		elif isinstance(value, dict):
+			stack.extend(value)  # the keys
+			stack.extend(value.values())
+		elif isinstance(value, list):
+			stack.extend(value)
+
+
 def _parse_row(raw) -> dict | None:
 	try:
-		tree = json.loads(raw) if raw else None
-	except (TypeError, ValueError, RecursionError):
+		tree = _parse_json(raw) if raw else None
+	except (TypeError, ValueError, RuntimeError):  # RecursionError is a RuntimeError
 		return None
 	return tree if isinstance(tree, dict) else None
 

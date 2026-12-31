@@ -4,7 +4,9 @@
 """Reading a session's call trees back, also the ones saved to a private File."""
 
 import json
+import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +17,8 @@ from optimus.tests.call_tree_fakes import URL, FakeFiles, marker
 from optimus.tests.gate_fakes import DOCNAME
 
 TREE = {"function": "<root>", "cumulative_ms": 5, "children": [{"function": "fake_save", "children": []}]}
+# How far down its stack a caller of the loader may be, in frames.
+DEEP_STACK = 200
 CUT = {"function": "<root>", "cumulative_ms": 5, "children": [], "_truncated": True}
 
 
@@ -304,20 +308,164 @@ def test_a_saved_tree_that_is_too_deep_is_unreadable(files, depth):
 	assert len(files.logged) == 1
 
 
-def test_every_recursive_reader_handles_a_tree_at_the_depth_limit(files):
+def _from_a_deep_stack(fn, frames=DEEP_STACK):
+	"""``fn()`` called from ``frames`` more frames than the test's own, as a report render or a
+	web request calls the loader from far down its stack."""
+	return fn() if frames == 0 else _from_a_deep_stack(fn, frames - 1)
+
+
+def _deepest_parsable():
+	"""The deepest chain this Python parses at all, on an empty stack, up to the loader's limit.
+	That is the limit itself from 3.12. 3.10 and 3.11 count the nesting of JSON against the
+	recursion limit of 1000 and a node is two levels, so there it is just under 500. The
+	analyzer writes with the same interpreter from a longer stack, so it cannot write a deeper
+	one."""
+
+	def parses(depth):
+		try:
+			with ThreadPoolExecutor(max_workers=1) as pool:
+				pool.submit(json.loads, _chain_json(depth)).result()
+		except RecursionError:
+			return False
+		return True
+
+	depth = next(depth for depth in range(call_tree_store.MAX_TREE_DEPTH, 0, -1) if parses(depth))
+	assert depth == call_tree_store.MAX_TREE_DEPTH if sys.version_info >= (3, 12) else 480 < depth < 500
+	return depth
+
+
+def _analyzer_writes(depth):
+	"""The JSON the analyzer stores for a profile that is ``depth`` frames deep, or None when
+	this Python cannot write it."""
+	from optimus.analyzers import call_tree
+
+	frame = None
+	for _level in range(depth):
+		children = [frame] if frame else []
+		frame = SimpleNamespace(
+			function="explode_bom", file_path="a.py", line_no=3, time=0.9, children=children
+		)
+	context = SimpleNamespace(
+		session_uuid="u",
+		docname=DOCNAME,
+		warnings=[],
+		findings=[],
+		aggregate={},
+		actions=[{"action_label": "a", "duration_ms": 900}],
+	)
+	try:
+		call_tree.analyze([{"pyi_session": SimpleNamespace(root_frame=lambda: frame), "calls": []}], context)
+	except RecursionError:
+		return None
+	written = context.actions[0].get("call_tree_json")
+	return written if written and written.count('"function": "explode_bom"') == depth else None
+
+
+def _chain_length(tree):
+	"""How many nodes a tree that is one chain holds. No recursion."""
+	length = 0
+	while tree:
+		length, tree = length + 1, next(iter(tree["children"]), None)
+	return length
+
+
+def test_the_deepest_tree_the_analyzer_writes_is_read_back_from_a_deep_stack(files):
+	# The node cap keeps 500 frames. Python 3.10 and 3.11 cannot write them all.
+	depth, written = next(
+		(depth, written) for depth in range(501, 0, -1) if (written := _analyzer_writes(depth))
+	)
+	assert depth > 450
+	files.add(written)
+
+	from_file = _from_a_deep_stack(lambda: CallTrees(DOCNAME).get(marker()))
+	from_row = _from_a_deep_stack(lambda: CallTrees(DOCNAME).get(written))
+
+	assert _chain_length(from_file) == _chain_length(from_row) == depth
+	assert files.logged == []
+
+
+def test_every_recursive_reader_handles_the_deepest_readable_tree(files):
 	from optimus import renderer
 	from optimus.line_profile import picker
 
-	files.add(_chain_json(call_tree_store.MAX_TREE_DEPTH))
-	tree = CallTrees(DOCNAME).get(marker())
+	files.add(_chain_json(_deepest_parsable()))
+	tree = _from_a_deep_stack(lambda: CallTrees(DOCNAME).get(marker()))
 
 	assert tree is not None
-	assert picker._build_tree_indented_candidates([tree])
-	assert picker.expand_hot_chain([tree], "fake.a.fake_save")
-	assert picker.deepest_instrumented_descendant(tree, "fake_save", {"fake_save"}) is None
-	assert renderer._walk_drilldown_chain(tree, {"filename": "apps/fake/fake/a.py", "function": "fake_save"})
-	assert renderer._render_call_tree_node(tree, 900)
-	assert json.dumps(tree)
+	callsite = {"filename": "apps/fake/fake/a.py", "function": "fake_save"}
+	for read in (
+		lambda: picker._build_tree_indented_candidates([tree]),
+		lambda: picker.expand_hot_chain([tree], "fake.a.fake_save"),
+		lambda: renderer._walk_drilldown_chain(tree, callsite),
+		lambda: renderer._render_call_tree_node(tree, 900),
+	):
+		assert _from_a_deep_stack(read)
+	assert (
+		_from_a_deep_stack(lambda: picker.deepest_instrumented_descendant(tree, "fake_save", {"fake_save"}))
+		is None
+	)
+
+
+def _overflows(*args, **kwargs):
+	raise RecursionError("fake: maximum recursion depth exceeded")
+
+
+@pytest.mark.parametrize("where", ["lookup", "content", "parse", "shape", "text"])
+def test_a_recursion_error_anywhere_in_the_loader_gives_the_unreadable_result(files, monkeypatch, where):
+	files.add(TREE)
+	if where == "lookup":
+		monkeypatch.setattr(call_tree_store.frappe, "get_all", _overflows)
+	elif where == "content":
+		monkeypatch.setattr(call_tree_store.frappe, "get_doc", _overflows)
+	elif where == "parse":
+		real = json.loads
+		monkeypatch.setattr(
+			call_tree_store,
+			"json",
+			SimpleNamespace(loads=lambda text: _overflows() if "fake_save" in str(text) else real(text)),
+		)
+	else:
+		monkeypatch.setattr(
+			call_tree_store, "_has_tree_shape" if where == "shape" else "_check_text", _overflows
+		)
+
+	assert CallTrees(DOCNAME).get(json.dumps(CUT), URL) == CUT  # the row's own tree stays in use
+	assert CallTrees(DOCNAME).get(marker()) is None
+	assert all("RecursionError" in message for message, _key in files.logged) and len(files.logged) == 2
+
+
+def _with_headroom(headroom, fn):
+	"""``fn()`` called about ``headroom`` frames short of the recursion limit: ``("returned",
+	value)``, or ``("raised", None)`` when a RecursionError came out of it."""
+	outcome = []
+
+	def down():
+		try:
+			height = down() + 1
+		except RecursionError:
+			return 0
+		if height == headroom and not outcome:
+			try:
+				outcome.append(("returned", fn()))
+			except RecursionError:
+				outcome.append(("raised", None))
+		return height
+
+	down()
+	return outcome[0]
+
+
+@pytest.mark.parametrize("row", [marker(), json.dumps(CUT)], ids=["pointer-row", "cut-row"])
+def test_the_loader_lets_no_recursion_error_out_near_the_recursion_limit(files, row):
+	files.add(TREE)
+
+	escaped = [
+		headroom
+		for headroom in range(4, 60)
+		if _with_headroom(headroom, lambda: CallTrees(DOCNAME).get(row, URL))[0] == "raised"
+	]
+
+	assert escaped == []
 
 
 def _analyzer_trees():
@@ -381,9 +529,10 @@ def test_a_tree_in_the_row_is_not_walked(files):
 		json.dumps(_node(function="bad \ud800")),
 		json.dumps(_node(children=[_node(filename="bad \udfff")])),
 		json.dumps(_node(query_normalized=["bad \ud800"])),
+		json.dumps(_node(**{"bad \ud800": 1})),
 		b'{"function": "\xed\xa0\x80", "children": []}',
 	],
-	ids=["function", "filename", "other-key", "raw-bytes"],
+	ids=["function", "filename", "in-a-list", "a-key", "raw-bytes"],
 )
 def test_a_saved_tree_with_text_that_is_not_utf_8_is_unreadable(files, content):
 	files.add(content)

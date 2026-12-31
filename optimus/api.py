@@ -1447,6 +1447,20 @@ def _export_index_advice(findings: list[dict], tables) -> None:
 	lookup.log_unlisted_failures()
 
 
+def _fits_in_a_json_response(tree) -> bool:
+	"""False when the export response could not be written with ``tree`` in it. Python 3.10 and
+	3.11 count the nesting of JSON against the recursion limit and Frappe 15 writes a response
+	with ``json``."""
+	import json
+
+	try:
+		# The containers the response puts around one action's tree.
+		json.dumps({"message": {"actions": [{"call_tree": tree}]}})
+	except RecursionError:
+		return False
+	return True
+
+
 @frappe.whitelist()
 def export_session(session_uuid: str) -> dict:
 	"""Export an Optimus Session as a structured JSON blob for programmatic
@@ -1507,10 +1521,12 @@ def export_session(session_uuid: str) -> dict:
 		if not is_overflow_marker(raw):
 			return stored
 		tree = saved_trees.get(raw)
-		if tree is not None:
+		if tree is not None and _fits_in_a_json_response(tree):
 			return tree
 		missing = {**stored, "unavailable": True}
-		if saved_trees.over_budget(raw):
+		if tree is not None:
+			missing["reason"] = "call_tree_too_deep_for_json"
+		elif saved_trees.over_budget(raw):
 			missing["reason"] = "saved_call_trees_too_large_together"
 		return missing
 

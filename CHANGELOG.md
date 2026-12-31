@@ -13,7 +13,7 @@ versions may contain breaking changes see migration notes below).
 ### Fixed
 
 - Very large call trees are used again everywhere. When the call tree of an action was too big for the session record it was saved as a file, but the report drill-down and the line profiling picker did not read that file. The report could then say that a function calls framework code directly when that was not true. For an older session, click Regenerate Reports.
-- For a session analyzed before 0.12.207 the call tree section, the line profiling picker and the JSON export now read the saved file too.
+- For a session analyzed before 0.12.207 the call tree section, the line profiling picker and the JSON export now read the saved file too. On Python 3.10 and 3.11 the JSON export leaves out a tree that is too deep to write as JSON and says why.
 - If the saved file is gone or damaged, the report no longer makes that claim. When only the file held the tree, the call tree section also says that the file cannot be read. The line profiling picker says so when it has no function to offer.
 - One report, export or run loads up to 32 MB of saved call trees. The report first loads the trees of the slowest requests that its call tree section shows. The JSON export and line profiling load the slowest actions first. When a tree that only the file holds is left out for this reason, the call tree section and the JSON export say that the saved trees are too large together. The line profiling picker says so when it has no function to offer.
 - A finding keeps its code location when the drill-down under its function ends at a database query. Before, the location and the code snippet could disappear from the card.
