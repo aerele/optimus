@@ -49,6 +49,7 @@ from optimus.analyzers import (
 from optimus.analyzers.base import (
 	_DUR_SEP,
 	INDEX_FINDING_TYPES,
+	MISSING_DATA_PREFIX,
 	SEVERITY_ORDER,
 	UNKNOWN_SEVERITY_RANK,
 	AnalyzeContext,
@@ -1079,6 +1080,7 @@ def run(session_uuid: str, _bg_wait_until: float | None = None,
 			resolved_doc = frappe.cache.get_value(_redis_keys.resolved_doc(rec_uuid))
 			if resolved_doc:
 				rec["resolved_target_doc"] = resolved_doc
+		_note_expired_readings(context, recordings)
 
 		_publish_progress(50, "Running analyzers", session_uuid)
 		analyzers = _get_analyzers()
@@ -1521,9 +1523,9 @@ def _report_missing_trees(context, recordings: list[dict], meta: dict, now: date
 		)
 	if expired:
 		context.warnings.append(
-			f"Python call trees were missing for {len(expired)} of {total} requests: Optimus keeps them "
+			f"{MISSING_DATA_PREFIX}Python call trees were missing for {len(expired)} of {total} requests: Optimus keeps them "
 			f"for {hours} hours and these were recorded earlier, so they expired before analysis. "
-			"SQL findings are complete."
+			"SQL data does not expire with them."
 		)
 		safe_call.log_error_line(
 			f"optimus: {len(expired)} of {total} Python call trees expired before analyze "
@@ -1555,6 +1557,29 @@ def _report_thinned_trees(context, recordings: list[dict]) -> None:
 		f"full, so Optimus kept about 1 in every {max(steps)} samples of them. The slowest paths are "
 		"kept; shares can be off by a few points and paths under 1% of a request may be missing. "
 		"SQL findings are complete, but SQL may appear under a parent function in those call trees."
+	)
+
+
+def _report_expired_readings(context, recordings: list[dict], now: datetime) -> None:
+	"""Warn when recordings outlived the Redis data kept beside them. Their call trees have their
+	own warning (``_report_missing_trees``)."""
+	expired = [rec for rec in recordings if not rec.get("infra") and _outlived_data_ttl(rec, now)]
+	if not expired:
+		return
+	context.warnings.append(
+		f"{MISSING_DATA_PREFIX}Server resource readings, repeated call details and lock waits were missing for {len(expired)} of "
+		f"{len(recordings)} requests: Optimus keeps them for {RECORDING_DATA_TTL_SECONDS // 3600} hours and these were "
+		"recorded earlier. Findings of those kinds can be missing. SQL data does not expire with them."
+	)
+
+
+def _note_expired_readings(context, recordings: list[dict]) -> None:
+	from frappe.utils import now_datetime
+
+	safe_call.best_effort(
+		lambda: _report_expired_readings(context, recordings, now_datetime()),
+		None,
+		on_error=lambda kind: safe_call.log_error_line(f"optimus: expired-readings check failed ({kind})"),
 	)
 
 
@@ -3673,7 +3698,9 @@ def _build_summary_html(
 				f"{dur(slowest_ms)}."
 			)
 
-	if not findings:
+	# With data missing, nothing shows that the flow is fine, so the reassurance is left out.
+	incomplete = any(w.startswith(MISSING_DATA_PREFIX) for w in context.warnings)
+	if not findings and not incomplete:
 		# Two-bullet reassurance (was one block of two <p>s pre-v0.7.x).
 		parts.append(
 			"We checked your flow for the usual culprits - "
@@ -3692,7 +3719,7 @@ def _build_summary_html(
 			"Try running the profiler again with a larger dataset for "
 			"more insight."
 		)
-	else:
+	elif findings:
 		total_issues = high + medium + low
 		bits = []
 		if high:

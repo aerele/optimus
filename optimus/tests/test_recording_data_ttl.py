@@ -8,8 +8,15 @@ import types
 
 import pytest
 
-from optimus import api, infra_capture, redis_keys, session
+from optimus import analyze, api, infra_capture, redis_keys, safe_call, session
 from optimus import hooks_callbacks as hc
+from optimus.tests.test_missing_trees_warning import (
+	MISSING_TITLE,
+	TREE,
+	_rec,
+	_report_text,
+	_run_analyze_and_capture_warnings,
+)
 from optimus.timing import RECORDING_DATA_TTL_SECONDS, SESSION_TTL_SECONDS
 
 frappe = hc.frappe
@@ -136,3 +143,41 @@ def test_frontend_metric_lists_get_the_recording_data_ttl(monkeypatch):
 
 def test_the_active_pointer_keeps_the_short_ttl():
 	assert session.SESSION_TTL_SECONDS == SESSION_TTL_SECONDS < RECORDING_DATA_TTL_SECONDS
+
+
+READINGS_NOTE = "Server resource readings, repeated call details and lock waits were missing for"
+OLD = RECORDING_DATA_TTL_SECONDS + 60
+
+
+def test_the_report_says_that_server_readings_expired(monkeypatch):
+	recordings = [
+		_rec(OLD, TREE, uuid="old-without"),
+		_rec(10, TREE, uuid="recent-without"),
+		_rec(OLD, TREE, uuid="old-with"),
+	]
+	[warnings] = _run_analyze_and_capture_warnings(
+		monkeypatch, recordings, cached={redis_keys.infra("old-with"): {"cpu": 1}}
+	)
+
+	text = _report_text(warnings)
+	assert MISSING_TITLE in text and f"{READINGS_NOTE} 1 of 3 requests" in text
+	assert "Optimus keeps them for 6 hours" in text and "Missing data: " not in text
+
+
+def test_recent_requests_without_readings_are_not_called_expired(monkeypatch):
+	[warnings] = _run_analyze_and_capture_warnings(monkeypatch, [_rec(10, TREE, uuid="rec-1")])
+
+	text = _report_text(warnings)
+	assert MISSING_TITLE not in text and READINGS_NOTE not in text
+
+
+def test_a_failing_readings_check_never_fails_analyze(monkeypatch):
+	def broken(*a):
+		raise RuntimeError("synthetic failure")
+
+	monkeypatch.setattr(analyze, "_outlived_data_ttl", broken)
+	monkeypatch.setattr(safe_call, "log_error_line", lambda line: None)
+
+	[warnings] = _run_analyze_and_capture_warnings(monkeypatch, [_rec(OLD, TREE, uuid="rec-1")])
+
+	assert not any(READINGS_NOTE in w for w in warnings)
