@@ -8,6 +8,12 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.199] - 2026-12-30
+
+### Fixed
+
+- Privacy: on PostgreSQL, values from your queries, such as email addresses, could appear in the report, the export and the text sent to the AI provider. New analyses keep only the structure of the query plan. Findings saved before this version still hold these values in the database: delete those sessions, or let Session Retention remove them. To clean an existing report file, use Regenerate Reports.
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

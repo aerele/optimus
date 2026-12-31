@@ -60,6 +60,7 @@ from optimus import (
 	safe_call,
 )
 from optimus.analyzers.base import INDEX_FINDING_TYPES, humanize_duration_ms, row_get
+from optimus.dbdialect.base import structural_plan_row
 from optimus.settings import SUBSCRIPTION_CONNECTION
 
 
@@ -3271,7 +3272,8 @@ def _build_fix_request(
 	if ftype == "Slow Query" and isinstance(advice, dict) and advice.get("text"):
 		tail.append((1, _INDEX_ADVICE_HEAD + "\n" + block("index-advice", ai_budget.clip(_index_advice_text(advice), 1600))))
 	if detail.get("explain_row"):
-		tail.append((4, "EXPLAIN row:\n" + block("explain", _truncate(detail["explain_row"], 800))))
+		# a finding stored before the plan was cut at capture still holds its expressions
+		tail.append((4, "EXPLAIN row:\n" + block("explain", _truncate(structural_plan_row(detail["explain_row"]), 800))))
 	examples = detail.get("example_queries") or []
 	shown_q = []
 	if isinstance(examples, list) and examples:
