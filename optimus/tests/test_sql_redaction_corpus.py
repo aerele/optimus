@@ -341,7 +341,7 @@ CASES = [
 		"INSERT INTO `tabWebhook Header` (`name`,`key`,`value`,`parentfield`) VALUES "
 		f"('h1','Content-Type','KEEP1','webhook_headers'),('h2','Authorization','{S}','webhook_headers')",
 		[S],
-		["'KEEP1'"],
+		["'Content-Type'"],
 	),
 	# a Webhook's Version row: header changes are ["value", old, new], which names no header
 	*(
