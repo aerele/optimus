@@ -8,6 +8,22 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.262] - 2026-12-31
+
+### Added
+
+- A slow `get_all` or `get_list` that reads every column now says so in its finding. A slow `get_all` that reads only names points to `frappe.db.count()`.
+
+---
+
+## [0.12.260] - 2026-12-31
+
+### Changed
+
+- The "How to fix" text of an N+1 finding names the Frappe call that fits the code. A loop that writes no longer gets advice for reads, and a `get_list` loop is no longer sent to `get_all`, which skips permission checks. Findings that are grouped under another card show this text too.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

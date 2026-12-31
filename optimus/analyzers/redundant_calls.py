@@ -27,6 +27,7 @@ from optimus.analyzers.base import (
 	own_query_verdict_innermost_first,
 	walk_callsite,
 )
+from optimus.analyzers.orm_calls import REDUNDANT_DOC_HINT
 
 _WINDOWS_ABS_RE = re.compile(r"^[A-Za-z]:/")
 
@@ -404,6 +405,7 @@ def analyze(recordings: list, context) -> AnalyzerResult:
 					"lineno": callsite.get("lineno"),
 					"function": callsite.get("function"),
 				},
+				**({"fix_hint": REDUNDANT_DOC_HINT} if fn_name == "get_doc" else {}),
 			}, default=str),
 			"estimated_impact_ms": 0,
 			"affected_count": count,

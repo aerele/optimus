@@ -277,3 +277,27 @@ class TestAiFixBlockRendering:
 			"suggestion": _GOOD_SUGGESTION, "model": "m", "provider": "OpenAI", "generated_at": "t",
 		})])
 		assert 'class="fix-caution"' not in renderer.render_raw(doc2, recordings=[])
+
+
+class TestGroupedFixHint:
+	"""A finding grouped under another card of its function still says how to fix it."""
+
+	def _render(self, *, llm_fix=None, sub_type="N+1 Query"):
+		hot = _finding(finding_type="Slow Hot Path", fix_hint="MAIN HINT")
+		hot.estimated_impact_ms = 9000.0
+		return renderer.render(
+			_doc([hot, _finding(llm_fix=llm_fix, finding_type=sub_type, fix_hint="Use <one> query.")]), recordings=[]
+		)
+
+	def test_the_row_shows_the_hint_as_text(self):
+		html = self._render()
+		row = html[html.index('class="sub-finding-row"'):]
+		assert "<strong>How to fix:</strong> Use &lt;one&gt; query." in row
+
+	def test_an_ai_answer_replaces_the_hint(self):
+		html = self._render(llm_fix={"suggestion": _GOOD_SUGGESTION, "ok": True})
+		assert 'class="sub-finding-row"' in html and "Use &lt;one&gt; query." not in html[html.index('class="sub-finding-row"'):]
+
+	def test_an_index_finding_keeps_its_text_out(self):
+		html = self._render(sub_type="Filesort")
+		assert "<strong>How to fix:</strong>" not in html

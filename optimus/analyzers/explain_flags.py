@@ -19,6 +19,7 @@ from optimus.analyzers.base import (
 	project_post_fix_ms,
 	walk_callsite,
 )
+from optimus.analyzers.orm_calls import TIP, slow_read_tip
 from optimus.dbdialect import PlanTable
 from optimus.dbdialect.base import to_float, to_int
 from optimus.dbdialect.mariadb import MariaDBDialect
@@ -167,6 +168,7 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
 				drop_framework_callsite += 1
 				continue
 
+			tip = slow_read_tip(call_stack, normalized)
 			for item in explain_rows:
 				if not isinstance(item, dict):
 					continue
@@ -174,7 +176,7 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
 				try:
 					plan_table = _item_to_plan_table(item)
 					skipped = _inspect_table(
-						plan_table, normalized, action_idx, query_duration, buckets,
+						plan_table, normalized, action_idx, query_duration, buckets, tip,
 					)
 					if skipped == "alias":
 						drop_alias += 1
@@ -408,7 +410,7 @@ def _is_likely_alias(table: str) -> bool:
 	return False
 
 
-def _inspect_table(pt, normalized_query, action_idx, query_duration, buckets):
+def _inspect_table(pt, normalized_query, action_idx, query_duration, buckets, tip=""):
 	"""Check one normalized PlanTable against four red-flag patterns, upserting
 	findings into ``buckets``.
 
@@ -446,6 +448,7 @@ def _inspect_table(pt, normalized_query, action_idx, query_duration, buckets):
 				"table grows. Adding an appropriate index is usually the fix."
 			),
 			fix_hint="Add an index on the WHERE/JOIN columns of this query.",
+			tip=tip,
 		)
 
 	# Filesort only worth flagging when the sort has enough rows to
@@ -470,6 +473,7 @@ def _inspect_table(pt, normalized_query, action_idx, query_duration, buckets):
 				"Adding an index that covers the ORDER BY clause usually fixes it."
 			),
 			fix_hint="Add an index that covers the ORDER BY columns of this query.",
+			tip=tip,
 		)
 
 	# Temporary table same row floor as Filesort. Materializing a
@@ -545,11 +549,12 @@ def _upsert(
 	customer_description,
 	fix_hint,
 	selectivity_pct=None,
+	tip="",
 ):
 	"""Insert or merge a finding into the buckets dict.
 
 	Findings of the same (type, table) are merged: counts and impact are
-	summed, severity is upgraded to the highest seen.
+	summed, severity is upgraded to the highest seen. ``tip`` is added to the text once.
 	"""
 	key = (finding_type, table)
 	existing = buckets.get(key)
@@ -559,13 +564,15 @@ def _upsert(
 		# Upgrade severity if this row is more severe
 		if SEVERITY_ORDER.get(severity, 3) < SEVERITY_ORDER.get(existing["severity"], 3):
 			existing["severity"] = severity
+		if tip and TIP not in existing["customer_description"]:
+			existing["customer_description"] += tip
 		return
 
 	buckets[key] = {
 		"finding_type": finding_type,
 		"severity": severity,
 		"title": title,
-		"customer_description": customer_description,
+		"customer_description": customer_description + tip,
 		"technical_detail_json": json.dumps(
 			{
 				"table": table,

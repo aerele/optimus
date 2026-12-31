@@ -2345,6 +2345,9 @@
         {% if s.customer_description %}
         <div class="sub-desc">{{ s.customer_description }}</div>
         {% endif %}
+        {% if s.fix_hint and (hide_ai_fix or not (s.llm_fix and s.llm_fix.suggestion_html)) %}
+        <div class="sub-desc"><strong>How to fix:</strong> {{ s.fix_hint }}</div>
+        {% endif %}
         {# A grouped sub-finding is still a finding in a nested function, so it
            carries its own drill-down rows (built before grouping). Show them
            compactly here so expanding the row reveals the nested call path. #}
