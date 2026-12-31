@@ -56,6 +56,8 @@ when you add a new key; the audit test asserts this table matches
 
 ### 2.1 Per-session lifecycle (normal profile)
 
+The `profiler:active:<user>` pointer is also refreshed when a recorded request or job starts (not once the recording cap is hit), so that a long one cannot outlive it.
+
 | Pattern | Value | Encoding | TTL | Notes |
 |---|---|---|---|---|
 | `profiler:active:<user>` | string (session UUID) | raw | 10 min (`SESSION_TTL_SECONDS`) | Refreshed on every `register_recording`. Cleared by `api.stop` or by the janitor. When it expires the row stays `Recording` and `api.stop(session_uuid)` (or a bare Stop) stops it with `pointer=False`, returning `expired: true`. |

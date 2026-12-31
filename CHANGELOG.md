@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.248] - 2026-12-31
+
+### Fixed
+
+- A recording session could end while you were still working: after some quiet minutes, one long action was enough for the 10-minute idle timer to run out before it finished, and the next action was not recorded. The timer now also restarts when a recorded request or background job starts. One request or job that runs longer than 10 minutes, with nothing else recorded meanwhile, still ends the session.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

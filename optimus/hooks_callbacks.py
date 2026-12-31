@@ -194,6 +194,22 @@ def _resolve_sampler_interval_ms() -> float:
 	return float(_capture.DEFAULT_SAMPLER_INTERVAL_MS)
 
 
+def _renew_idle_timer(session_uuid):
+	"""Restart the session's idle timer as a recorded request or job starts, so that a long one
+	cannot let the pointer expire while it runs.
+
+	EXPIRE does nothing once Stop has removed the pointer. A session that hit its recording cap
+	records nothing more, so it is left to expire.
+	"""
+	try:
+		meta = session.get_session_meta(session_uuid) or {}
+		user = meta.get("user")
+		if user and not meta.get("cap_warning"):
+			session.expire_key(session._active_key(user), session.SESSION_TTL_SECONDS)
+	except Exception:
+		safe_call.log_hook_error("optimus renew session idle timer")
+
+
 def _should_skip_user(user: str | None) -> bool:
 	"""Return True if the user is on the configured skip list (e.g. system bot
 	users), excluding them from instrumentation even with an active session.
@@ -266,6 +282,7 @@ def before_request(*args, **kwargs):
 
 		# Tag the request so after_request can pick it up.
 		frappe.local.optimus_session_id = session_uuid
+		_renew_idle_timer(session_uuid)
 
 		# If frappe's own recorder already activated (someone has the
 		# standalone Recorder UI running globally), piggyback on its
@@ -617,6 +634,7 @@ def before_job(method=None, kwargs=None, **rest):
 
 		# All checks passed activate the recorder for this job.
 		frappe.local.optimus_session_id = session_uuid
+		_renew_idle_timer(session_uuid)
 		if retry_state and retry_state.get("lock_events"):
 			# Lock events recorded by the attempt Frappe is retrying.
 			frappe.local.optimus_lock_events = retry_state["lock_events"]
