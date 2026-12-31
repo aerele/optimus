@@ -880,6 +880,8 @@ def _get_or_resolve_picks(run_uuid: str) -> list:
 # global, so that path self-corrects on the next request.
 _active_profiler_lock = threading.Lock()
 _active_profiler_count = 0
+# The profiler this thread enabled, and its budget timer, until the after hook ends them.
+_thread_capture = threading.local()
 
 
 def incr_active_profilers() -> int:
@@ -896,6 +898,18 @@ def decr_active_profilers() -> int:
 	with _active_profiler_lock:
 		_active_profiler_count = max(0, _active_profiler_count - 1)
 		return _active_profiler_count
+
+
+def hold_profiler(profiler, watchdog=None) -> None:
+	"""Remember what this thread started. ``frappe.local`` cannot: Frappe wipes it before a job retry."""
+	_thread_capture.held = (profiler, watchdog)
+
+
+def take_held_profiler():
+	"""``(profiler, watchdog)`` this thread started and did not end, forgotten here, or None."""
+	held = getattr(_thread_capture, "held", None)
+	_thread_capture.held = None
+	return held
 
 
 def active_profiler_count() -> int:

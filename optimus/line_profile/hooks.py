@@ -59,6 +59,7 @@ def before_request_line_profile(*args, **kwargs) -> None:
 	Best-effort: any exception is swallowed and logged so the host request
 	is never broken by profiler instrumentation.
 	"""
+	_stop_leaked_profiler()
 	failure = None
 	registered = ready = False
 	profiler = None
@@ -110,6 +111,7 @@ def before_request_line_profile(*args, **kwargs) -> None:
 		frappe.local._lp_watchdog = capture.start_overhead_watchdog(
 			run_uuid, _overhead_budget_seconds()
 		)
+		capture.hold_profiler(profiler, frappe.local._lp_watchdog)
 		ready = True
 	except Exception as exc:
 		capture._raise_if_interrupt(exc)
@@ -163,6 +165,7 @@ def before_job_line_profile(method=None, kwargs=None, **rest) -> None:
 	else:
 		run_uuid = None
 
+	_stop_leaked_profiler()
 	if not run_uuid:
 		return
 
@@ -209,6 +212,7 @@ def before_job_line_profile(method=None, kwargs=None, **rest) -> None:
 		frappe.local._lp_watchdog = capture.start_overhead_watchdog(
 			run_uuid, _overhead_budget_seconds()
 		)
+		capture.hold_profiler(profiler, frappe.local._lp_watchdog)
 		ready = True
 	except Exception as exc:
 		capture._raise_if_interrupt(exc)
@@ -252,6 +256,27 @@ def _log_capture_failure(title, failure):
 	log_ai_failure(title, failure)
 
 
+def _stop_leaked_profiler():
+	"""End a profiler that an earlier request or job on this thread never ended.
+
+	Frappe retries a deadlocked job without ``after_job``, and another app's failing after hook
+	skips ours. A profiler still on ``frappe.local`` belongs to the work in progress and is kept.
+	"""
+	if getattr(frappe.local, "_lp_profiler", None) is not None:
+		return
+	held = capture.take_held_profiler()
+	if held is None:
+		return
+	profiler, frappe.local._lp_watchdog = held
+	failure = _finish_capture(profiler, None, flush=False)
+	if failure is not None:
+		_log_capture_failure("line profiling leftover cleanup failed", failure)
+	safe_call.log_error_line(
+		"optimus: stopped a line profiler left running by an earlier request or job",
+		dedupe_key="leaked line profiler",
+	)
+
+
 def _discard_failed_start(profiler):
 	"""An interrupted enable/arm must not leave process-wide tracing registered."""
 	frappe.local._lp_profiler = None
@@ -265,6 +290,8 @@ def _finish_capture(profiler, run_uuid, *, flush=True):
 	from optimus.ai_fix import _InterruptGuard
 
 	guard = _InterruptGuard(base=True)
+	if profiler is not None:  # an after hook with nothing to end keeps a leftover
+		capture.take_held_profiler()
 	failure = samples = None
 	detached = False
 	try:

@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.223] - 2026-12-31
+
+### Fixed
+
+- A line profiled background job that Frappe retried, or a web request where another app's after-request hook failed, could leave line tracing on in that server process. Later line profiling runs there could then show no data, or later work ran slower. The next request or job on the same thread now stops the leftover tracing.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
