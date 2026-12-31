@@ -8,6 +8,15 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.246] - 2026-12-31
+
+### Fixed
+
+- A machine with swap in use no longer gets a High "Memory Pressure" finding on every session, such as "Worker memory grew by 0MB during session (swap active)". The finding now appears only when the memory readings of the session grew past the threshold, and growth alone sets its severity. Used swap can be left over from long ago, so it is no longer called active. When memory did grow and more than 100 MB of swap was in use, the finding gives the figure and says how to check whether the machine is swapping now.
+- The readings come from whichever process ran each request or job, so a session that runs on several workers can still show growth that no single process had. Reports already analyzed keep the old finding.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed
