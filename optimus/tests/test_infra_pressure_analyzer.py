@@ -58,8 +58,8 @@ def test_resource_contention_fires_on_sustained_cpu():
 
 def test_memory_pressure_does_not_fire_on_small_delta():
     """The fixture session's RSS (520M→680M→520M) has end-start delta 0 and an
-    intermediate spike (160M) below the 200MB threshold; swap peaks at 50MB, below
-    the 100MB warn threshold. So neither arm of Memory Pressure fires."""
+    intermediate spike (160M) below the 200MB threshold, so there is no Memory
+    Pressure finding."""
     from optimus.analyzers import infra_pressure
 
     session = _load_session()
@@ -83,18 +83,73 @@ def test_memory_pressure_fires_on_large_rss_delta():
     assert mp[0]["severity"] == "Medium"
 
 
-def test_memory_pressure_fires_high_on_swap():
-    """Any swap above the warn threshold fires High severity."""
+def _memory_findings(rss_mb, swap_mb):
+    """Memory Pressure findings for a session with one action per (RSS, swap) reading, in MB."""
     from optimus.analyzers import infra_pressure
 
     recordings = [
-        {"uuid": "r1", "action_label": "a", "infra": _synth_infra(sys_swap_used_bytes=200_000_000)},
-        {"uuid": "r2", "action_label": "b", "infra": _synth_infra(sys_swap_used_bytes=200_000_000)},
+        {"infra": _synth_infra(worker_rss_bytes=rss * 1_000_000, sys_swap_used_bytes=swap * 1_000_000)}
+        for rss, swap in zip(rss_mb, swap_mb, strict=True)
     ]
     result = infra_pressure.analyze(recordings, _empty_context())
-    mp = [f for f in result.findings if f["finding_type"] == "Memory Pressure"]
-    assert len(mp) == 1
-    assert mp[0]["severity"] == "High"
+    return [f for f in result.findings if f["finding_type"] == "Memory Pressure"]
+
+
+@pytest.mark.parametrize(
+    "rss_mb",
+    [[400, 400], [400, 401], [400, 355], [400, 600]],
+    ids=["flat", "1MB", "shrank", "at-the-threshold"],
+)
+@pytest.mark.parametrize("swap_mb", [0, 4887], ids=["no-swap", "swap-in-use"])
+def test_memory_pressure_needs_growth_whatever_swap_is_in_use(rss_mb, swap_mb):
+    """Used swap stays used long after a shortage, so it is no finding of its own."""
+    assert _memory_findings(rss_mb, [swap_mb] * 2) == []
+
+
+@pytest.mark.parametrize("swap_mb", [0, 4887], ids=["no-swap", "swap-in-use"])
+@pytest.mark.parametrize("end_mb, severity", [(700, "Medium"), (1000, "High")])
+def test_memory_growth_is_judged_on_growth_alone(swap_mb, end_mb, severity):
+    (finding,) = _memory_findings([400, end_mb], [swap_mb] * 2)
+
+    assert finding["severity"] == severity
+    assert finding["title"] == f"Worker memory grew by {end_mb - 400}MB during session"
+
+
+def test_memory_growth_without_swap_does_not_speak_of_swap():
+    (finding,) = _memory_findings([400, 700], [0, 0])
+
+    assert finding["customer_description"] == (
+        "Worker memory (RSS) grew by 300MB during this session. Growing memory usually "
+        "indicates cached docs or query results piling up per request."
+    )
+    assert "swap" not in finding["technical_detail_json"].replace("swap_", "")
+
+
+def test_memory_growth_with_swap_gives_the_highest_reading_as_context():
+    (finding,) = _memory_findings([400, 700, 700], [150, 300, 200])
+
+    assert finding["customer_description"].endswith(
+        " The highest reading of swap in use on the host was 300MB. That alone does not show "
+        "that the host was swapping during this session, because swap can stay in use long "
+        "after memory was short."
+    )
+    detail = json.loads(finding["technical_detail_json"])
+    assert detail["swap_above_threshold"] is True
+    assert detail["swap_peak_bytes"] == 300_000_000
+    assert "si and so columns" in detail["fix_hint"]
+    assert "undersized" not in detail["fix_hint"]
+
+
+@pytest.mark.parametrize("setting, mentioned", [(None, False), (50, True)], ids=["default-100MB", "50MB"])
+def test_the_swap_setting_decides_when_growth_mentions_swap(monkeypatch, setting, mentioned):
+    import frappe
+
+    monkeypatch.setattr(frappe, "conf", {"optimus_infra_swap_warn_mb": setting}, raising=False)
+    (finding,) = _memory_findings([400, 700], [80, 80])
+
+    assert ("swap" in finding["customer_description"]) is mentioned
+    assert ("si and so" in finding["technical_detail_json"]) is mentioned
+    assert json.loads(finding["technical_detail_json"])["swap_above_threshold"] is mentioned
 
 
 def test_db_pool_saturation_does_not_fire_below_threshold():

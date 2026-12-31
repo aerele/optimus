@@ -6,9 +6,10 @@
 
 Reads the per-recording infra snapshot that analyze.run injects as
 recording["infra"] (so the analyzer is pure). Emits four finding types:
-Resource Contention (sustained high CPU), Memory Pressure (RSS growth or swap),
-DB Pool Saturation (connections near max) and Background Queue Backlog (RQ
-queue depth over threshold).
+Resource Contention (sustained high CPU), Memory Pressure (RSS growth), DB Pool
+Saturation (connections near max) and Background Queue Backlog (RQ queue depth over
+threshold). Swap in use is only context in a Memory Pressure finding: pages stay in
+swap long after a shortage.
 """
 
 import json
@@ -84,7 +85,6 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
 
     cpu_breaches = []
     cpu_critical = False
-    swap_active = False
     db_pool_breaches = []
     # Which ratio actually triggered the DB-pool finding (the primary path
     # measures pool FILL = connections/max; the fallback measures pool
@@ -142,8 +142,6 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
             load_values.append(load)
         if swap is not None:
             swap_values.append(swap)
-            if swap > swap_warn:
-                swap_active = True
 
         # DB pool saturation: ratio of open connections to max_connections.
         # When max_connections is unknown (pre-v0.5.0 infra blobs or a DB
@@ -225,38 +223,42 @@ def analyze(recordings: list[dict], context) -> AnalyzerResult:
                 max_intra_delta = v - base
     effective_delta = max(mem_delta, max_intra_delta)
 
-    if effective_delta > rss_high or swap_active:
-        if effective_delta > rss_crit or swap_active:
-            severity = "High"
-        else:
-            severity = "Medium"
+    if effective_delta > rss_high:
+        severity = "High" if effective_delta > rss_crit else "Medium"
+        grew_mb = f"{effective_delta / 1_000_000:.0f}MB"
+        description = (
+            f"Worker memory (RSS) grew by {grew_mb} during this session. Growing memory "
+            "usually indicates cached docs or query results piling up per request."
+        )
+        fix_hint = (
+            "Investigate cache growth (frappe.cache, doc caches) and long-lived object "
+            "references."
+        )
+        swap_peak = max(swap_values) if swap_values else 0
+        swap_above_threshold = swap_peak > swap_warn
+        if swap_above_threshold:
+            description += (
+                f" The highest reading of swap in use on the host was {swap_peak // 1_000_000:.0f}MB. "
+                "That alone does not show that the host was swapping during this session, "
+                "because swap can stay in use long after memory was short."
+            )
+            fix_hint += (
+                " To see whether the host is swapping now, run vmstat 1 and watch the si and so "
+                "columns. If they stay above zero, add RAM or move the profiled workload."
+            )
         findings.append({
             "finding_type": "Memory Pressure",
             "severity": severity,
-            "title": (
-                f"Worker memory grew by {effective_delta / 1_000_000:.0f}MB during session"
-                + (" (swap active)" if swap_active else "")
-            ),
-            "customer_description": (
-                f"Worker memory (RSS) grew by {effective_delta / 1_000_000:.0f}MB "
-                f"during this session"
-                + (". Swap was active on the host, which slows everything "
-                   "down significantly." if swap_active else ".")
-                + " Growing memory usually indicates cached docs or query "
-                "results piling up per request."
-            ),
+            "title": f"Worker memory grew by {grew_mb} during session",
+            "customer_description": description,
             "technical_detail_json": json.dumps({
                 "rss_delta_bytes": mem_delta,
                 "max_intra_session_delta_bytes": max_intra_delta,
                 "rss_start_bytes": rss_values[0] if rss_values else None,
                 "rss_end_bytes": rss_values[-1] if rss_values else None,
-                "swap_active": swap_active,
-                "swap_peak_bytes": max(swap_values) if swap_values else 0,
-                "fix_hint": (
-                    "Investigate cache growth (frappe.cache, doc caches) and "
-                    "long-lived object references. If swap is active, the box "
-                    "is undersized. Add RAM or move the profiled workload."
-                ),
+                "swap_above_threshold": swap_above_threshold,
+                "swap_peak_bytes": swap_peak,
+                "fix_hint": fix_hint,
             }, default=str),
             "estimated_impact_ms": 0,
             "affected_count": actions_with_infra,

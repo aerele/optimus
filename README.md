@@ -289,7 +289,7 @@ Optimus emits 23 finding types: 19 from the 11 built-in analyzers (tables below)
 | Type | Trigger | Actionable detail |
 |---|---|---|
 | **Resource Contention** | System CPU sustained > 85% across ≥2 actions (→ High if any sample ≥ 95% or > 50% of actions affected) | *"Is your code CPU-bound, or is something else on the box competing?"* |
-| **Memory Pressure** | Worker RSS grew > 200 MB OR swap active > 100 MB | RSS start/end/delta, swap state, *"check cache growth, long-lived references"* |
+| **Memory Pressure** | Worker RSS grew > 200 MB (→ High above 500 MB). Swap in use alone is not a finding | RSS start/end/delta, *"check cache growth, long-lived references"*; above 100 MB of swap in use, the figure and how to check for active swapping |
 | **DB Pool Saturation** | `threads_connected / max_connections > 0.9` across ≥2 actions (v0.5.1 uses the correct ratio after an earlier version used the wrong one) | *"raise `max_connections` or reduce gunicorn workers to match"* |
 | **Background Queue Backlog** | Any RQ queue (`default`/`short`/`long`) peaked > 50 during the session | *"your worker count is too low for the load; check if your flow enqueues work"* |
 
@@ -700,7 +700,7 @@ as pre-DocType fallbacks. The DocType row wins if both are set.
 | `optimus_infra_cpu_critical_pct` | `95` | CPU % at which severity escalates to High. |
 | `optimus_infra_rss_delta_high_mb` | `200` | Worker RSS growth threshold for Memory Pressure (Medium). |
 | `optimus_infra_rss_delta_critical_mb` | `500` | RSS delta for High severity. |
-| `optimus_infra_swap_warn_mb` | `100` | Swap-active threshold. Any active swap is a yellow flag. |
+| `optimus_infra_swap_warn_mb` | `100` | Swap in use above which a Memory Pressure finding mentions it. It raises no finding and no severity: pages stay in swap long after a shortage. |
 | `optimus_infra_db_pool_high_ratio` | `0.9` | `threads_connected / max_connections` ratio for DB Pool Saturation. |
 | `optimus_infra_rq_backlog_warn` | `50` | RQ queue depth threshold for Background Queue Backlog. |
 
