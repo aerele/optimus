@@ -517,3 +517,101 @@ class TestLateFinishDocTypeFallback:
 		# Redis write still landed (the fallback's failure didn't suppress it).
 		assert len(captures["set_job_status"]) == 1
 		assert captures["set_job_status"][0][2]["status"] == "Completed"
+
+
+# ---------------------------------------------------------------------------
+# Frappe's own retry: the final attempt's outcome wins
+# ---------------------------------------------------------------------------
+# Frappe 15 and 16 re-run a deadlocked job from inside the ``except`` of the
+# failed attempt, so that error is still "in flight" while the retry runs.
+
+
+class RetryableError(Exception):
+	"""Stands for the errors Frappe retries: deadlock, lock timeout, RetryBackgroundJobError."""
+
+
+class JobTimeoutException(Exception):
+	pass
+
+
+SAME_ERROR = RetryableError("the same object every time")
+
+
+def _execute_job(outcomes, kwargs, attempt=0):
+	"""The shape of Frappe 16's ``execute_job``: ``outcomes`` holds what each attempt raises (None
+	succeeds), and only the attempt that ends the job calls after_job. (Frappe 15 also calls it
+	for the earlier attempts, later, with a fresh ``frappe.local``.)"""
+	hooks_callbacks.before_job(method="myapp.tasks.foo", kwargs=kwargs)
+	retrying = False
+	try:
+		if outcomes[attempt]:
+			raise outcomes[attempt]
+	except RetryableError:
+		if attempt + 1 == len(outcomes):
+			raise
+		retrying = True
+		return _execute_job(outcomes, kwargs, attempt + 1)
+	finally:
+		if not retrying:
+			hooks_callbacks.after_job(method="myapp.tasks.foo", kwargs=kwargs)
+
+
+@pytest.fixture
+def worker(monkeypatch, captures, fake_local, fake_rq_job, fake_db):
+	"""Run one tagged job through the real hooks. A Guest job is tracked but not recorded."""
+	import optimus
+	from optimus import settings
+
+	monkeypatch.setattr(optimus, "_try_install_capture_wraps", lambda: None)
+	monkeypatch.setattr(settings, "is_enabled", lambda: True)
+	monkeypatch.setattr(frappe, "session", types.SimpleNamespace(user="Guest"), raising=False)
+	monkeypatch.setattr(session, "clear_pending_job", lambda su, jid: None)
+
+	def run(outcomes, job_id="J1"):
+		fake_rq_job["job"] = FakeJob(job_id)
+		try:
+			_execute_job(outcomes, {"_profiler_session_id": "S1"})
+		except Exception:
+			pass
+		return [fields for _, jid, fields in captures["set_job_status"] if jid == job_id][-1]
+
+	return run
+
+
+class TestRetriedJobStatus:
+	@pytest.mark.parametrize(
+		("outcomes", "status", "error"),
+		[
+			([RetryableError("first"), None], "Completed", None),
+			([RetryableError("a"), RetryableError("b"), RetryableError("c"), None], "Completed", None),
+			([RetryableError("a"), RetryableError("b"), RetryableError("c")], "Failed", "RetryableError: c"),
+			([RetryableError("first"), ValueError("boom")], "Failed", "ValueError: boom"),
+			([RetryableError("first"), JobTimeoutException("slow")], "Timeout", "JobTimeoutException: slow"),
+			([SAME_ERROR] * 3, "Failed", "RetryableError: the same object every time"),
+		],
+		ids=["retry-succeeds", "third-retry-succeeds", "all-fail", "other-error", "timeout", "same-object"],
+	)
+	def test_final_attempt_sets_the_status_and_error(self, worker, outcomes, status, error):
+		written = worker(outcomes)
+
+		assert (written["status"], written["error"]) == (status, error)
+
+	@pytest.mark.parametrize(
+		("outcomes", "status", "error"),
+		[
+			([RetryableError("first"), None], "Completed", None),
+			([RetryableError("first"), RetryableError("last")], "Failed", "RetryableError: last"),
+		],
+		ids=["retry-succeeds", "all-fail"],
+	)
+	def test_retry_that_ends_after_analysis_updates_the_row(self, worker, fake_db, outcomes, status, error):
+		worker(outcomes)
+
+		((_, _, fields),) = fake_db["set_value_calls"]
+		assert (fields["status"], fields["error"]) == (status, error)
+
+	def test_a_failed_job_run_again_by_hand_gets_its_own_status(self, worker, captures):
+		assert worker([ValueError("boom")], job_id="J1")["status"] == "Failed"
+
+		assert worker([None], job_id="J2")["status"] == "Completed"
+		assert [f["status"] for _, jid, f in captures["set_job_status"] if jid == "J1"] == ["Running", "Failed"]

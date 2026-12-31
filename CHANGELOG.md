@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.247] - 2026-12-31
+
+### Fixed
+
+- A background job that Frappe retried after a deadlock or lock timeout is no longer listed as Failed when the retry succeeds. The report now shows the outcome of the last attempt.
+
+---
+
 ## [0.12.197] - 2026-12-29
 
 ### Fixed

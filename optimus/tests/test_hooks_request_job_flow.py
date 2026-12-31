@@ -507,6 +507,7 @@ class TestAfterJob:
 		env.local.optimus_session_id = "s1"
 		env.local.optimus_bg_session_uuid = "s1"
 		env.local.optimus_bg_job_start_mono = 1.0
+		env.local.optimus_bg_job_trace_before = None
 		env.local._recorder = types.SimpleNamespace(uuid="rec-9")
 		env.local.optimus_infra_start = {"cpu": 0}
 
@@ -535,6 +536,7 @@ class TestAfterJob:
 			"optimus_session_id",
 			"optimus_bg_session_uuid",
 			"optimus_bg_job_start_mono",
+			"optimus_bg_job_trace_before",
 			"optimus_infra_start",
 		):
 			assert not hasattr(env.local, marker)
