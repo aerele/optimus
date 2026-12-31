@@ -18,6 +18,7 @@ is deterministic (else two renders would differ by the stamp alone).
 
 from __future__ import annotations
 
+import os
 from unittest import mock
 
 import frappe
@@ -236,6 +237,26 @@ class TestRegenerateReportsIdempotent(FrappeTestCase):
 			"HTMLs should differ after the title change regenerate is "
 			"silently caching the previous output"
 		)
+
+	def test_regenerate_deletes_only_the_report_it_replaces(self):
+		"""The replaced File row and its bytes go; the new report and a file the user
+		attached to the session stay."""
+		api.regenerate_reports(self._uuid)
+		binding = {"attached_to_doctype": _SESSION_DOCTYPE, "attached_to_name": self._session_doc.name}
+		report = {**binding, "attached_to_field": "raw_report_file"}
+		old = frappe.get_doc(_FILE_DOCTYPE, report)
+		note = frappe.get_doc({"doctype": _FILE_DOCTYPE, "file_name": "note.txt", "is_private": 1,
+			"content": f"note {self._uuid}", **binding}).insert(ignore_permissions=True)
+		frappe.db.set_value(_SESSION_DOCTYPE, self._session_doc.name, "title", "Changed title")
+		frappe.db.commit()
+
+		for _ in range(2):  # the second render is identical, so Frappe reuses the first one's URL
+			api.regenerate_reports(self._uuid)
+			rows = frappe.get_all(_FILE_DOCTYPE, filters=report, pluck="name")
+			assert len(rows) == 1 and rows != [old.name]
+			assert self._read_rendered_html(self._session_doc.name)
+		assert not os.path.exists(old.get_full_path())
+		assert frappe.db.exists(_FILE_DOCTYPE, note.name) and os.path.exists(note.get_full_path())
 
 	def test_regenerate_works_on_failed_status_session(self):
 		"""Validates the docstring claim: regenerate is allowed on

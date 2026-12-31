@@ -8,6 +8,14 @@ versions may contain breaking changes see migration notes below).
 
 ---
 
+## [0.12.265] - 2026-12-31
+
+### Fixed
+
+- Regenerate Reports, an AI refresh and a line profiling run no longer leave the replaced report and PDF files on the session and on disk. Files that users attached are kept.
+
+---
+
 ## [0.12.199] - 2026-12-30
 
 ### Fixed

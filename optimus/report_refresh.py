@@ -5,15 +5,15 @@
 
 Callers authorize access and log failures through the AI logging chokepoint.
 This helper owns its transactions and must run only after core data commits.
-Old File records are retained until normal session/attachment retention. A
-failed replacement never deletes the last report or its cached PDF.
+The replaced report and PDF files are deleted only after that commit. A failed
+replacement never deletes the last report or its cached PDF.
 """
 
 import uuid
 
 import frappe
 
-from optimus import ai_jobs, analyze, renderer, safe_call, sql_work
+from optimus import ai_jobs, analyze, artifacts, renderer, safe_call, sql_work
 from optimus import ai_refresh_store as store
 
 
@@ -48,6 +48,8 @@ def _render_and_save(docname, recordings, *, run_id, worker_token, required_stat
 		raise ValueError("Report renderer returned no HTML")
 	_transaction(lambda: None)
 
+	replaced = {}
+
 	def save():
 		parent = frappe.db.get_value("Optimus Session", docname, "*", as_dict=True, for_update=True)
 		if (
@@ -66,6 +68,8 @@ def _render_and_save(docname, recordings, *, run_id, worker_token, required_stat
 			ai_jobs._check_run(run, locked=True)
 		elif run and store.release_expired_reservation(docname, now=ai_jobs._now()):
 			raise StaleReport("An active refresh owns report replacement")
+		for field in ("raw_report_file", "raw_report_pdf_file"):
+			replaced[field] = artifacts.artifact_name(docname, field, parent.get(field))
 		file_doc = frappe.get_doc({
 			"doctype": "File", "file_name": f"optimus_report_{uuid.uuid4().hex}.html",
 			"attached_to_doctype": "Optimus Session", "attached_to_name": docname,
@@ -104,6 +108,7 @@ def _render_and_save(docname, recordings, *, run_id, worker_token, required_stat
 				{"analyze_render_pending": 0}, update_modified=False)
 
 	_transaction(save)
+	artifacts.remove_replaced(docname, replaced)
 	return {
 		"regenerated": True, "recordings_available": len(recordings), "actions_total": len(doc.actions or []),
 	}

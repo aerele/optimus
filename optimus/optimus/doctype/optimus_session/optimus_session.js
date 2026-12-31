@@ -1480,6 +1480,15 @@ function render_drain_progress(frm) {
 	frm._optimus_drain_timer = setInterval(tick, 4000);
 }
 
+// A new render deletes the file it replaces, so a form opened before it holds a dead link.
+function _current_report_url(frm) {
+	const loaded = frm.doc.raw_report_file;
+	return Promise.resolve(frappe.db.get_value("Optimus Session", frm.doc.name, "raw_report_file")).then(
+		(r) => (r && r.message && r.message.raw_report_file) || loaded,
+		() => loaded,
+	);
+}
+
 function render_download_buttons(frm) {
 	if (frm.is_new()) return;
 	if (frm.doc.status !== "Ready") return;
@@ -1503,12 +1512,14 @@ function render_download_buttons(frm) {
 						// the file's Content-Type is text/html that's the
 						// "Open Report" flow below; this button needs a
 						// real save-to-disk.
-						const link = document.createElement("a");
-						link.href = frm.doc.raw_report_file;
-						link.download = "";
-						document.body.appendChild(link);
-						link.click();
-						document.body.removeChild(link);
+						_current_report_url(frm).then((report_url) => {
+							const link = document.createElement("a");
+							link.href = report_url;
+							link.download = "";
+							document.body.appendChild(link);
+							link.click();
+							document.body.removeChild(link);
+						});
 					},
 				);
 			},
@@ -1538,9 +1549,10 @@ function render_download_buttons(frm) {
 								message: message,
 								indicator: "red",
 							});
-						fetch(frm.doc.raw_report_file, {
-							credentials: "same-origin",
-						})
+						_current_report_url(frm)
+							.then((report_url) => fetch(report_url, {
+								credentials: "same-origin",
+							}))
 							.then((r) => {
 								if (!r.ok) {
 									throw new Error("HTTP " + r.status);
