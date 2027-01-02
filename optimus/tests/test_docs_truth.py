@@ -8,7 +8,10 @@ links and anchors in the docs resolve."""
 
 import html
 import json
+import posixpath
 import re
+import shutil
+import subprocess
 import unicodedata
 from collections import Counter
 from pathlib import Path
@@ -64,6 +67,12 @@ def _doc_paths():
 	for folder in ("optimus/renderer", "optimus/tests_integration"):
 		paths += sorted((_APP / folder).glob("*.md"))
 	return [p for p in paths if p.exists()]
+
+
+def _playground_files():
+	"""The committed text files of the Playground. The pill CSS is a copy that the build makes."""
+	found = sorted((_APP / "docs" / "playground").glob("*"))
+	return [p for p in found if p.suffix in (".html", ".js", ".css") and p.name != "floating_widget.css"]
 
 
 def _rel(path):
@@ -138,7 +147,7 @@ def test_settings_default_column_matches_defaults(key):
 def test_docs_do_not_describe_removed_features(name):
 	pattern = re.compile(_REMOVED_FEATURE_PATTERNS[name], re.I)
 	hits = []
-	for path in _doc_paths():
+	for path in _doc_paths() + _playground_files():
 		for number, line in enumerate(path.read_text().splitlines(), 1):
 			if pattern.search(line):
 				hits.append(f"{path.relative_to(_APP)}:{number}")
@@ -721,6 +730,7 @@ def test_the_link_scan_reads_code_spans_and_comments(text, found):
 		("https://github.com/aerele/optimus/blob/main/no-such-file.md", True),
 		("https://aerele.github.io/optimus/AI-FIXING/#5-eligible-finding-types", False),
 		("https://aerele.github.io/optimus/no-such-page/", True),
+		("https://aerele.github.io/optimus/playground/", False),
 		("https://example.com/no-such-page", False),
 		("mailto:someone@example.com", False),
 		("https://aerele.github.io/optimus/AI-FIXING.md", True),
@@ -740,7 +750,7 @@ def test_the_link_check_maps_each_target(target, broken):
 	assert _is_broken(_APP / "docs" / "AI-REFRESH.md", target) is broken
 
 
-@pytest.mark.parametrize("target", ["docs/AI-FIXING.md", "optimus/analyze.py#L1-L9"])
+@pytest.mark.parametrize("target", ["docs/AI-FIXING.md", "optimus/analyze.py#L1-L9", "docs/assets/"])
 def test_a_page_that_is_not_on_the_site_can_link_by_path(target):
 	assert not _is_broken(_APP / "README.md", target)
 
@@ -792,13 +802,91 @@ def test_documented_hook_check_command_matches_the_registered_hook(document):
 	assert registered == "optimus.error_log_mask.mask_error_log", f"hooks.py now registers {registered}: correct {document}"
 
 
-@pytest.mark.parametrize("path", _doc_paths(), ids=_rel)
+@pytest.mark.parametrize("path", _doc_paths() + _playground_files(), ids=_rel)
 def test_docs_have_no_phase_wording(path):
 	"""The docs say "line profiling", not "Phase 1/2" (the doctype name is the one exception)."""
 	text = path.read_text()
 	lines = _prose_lines(text) if path.suffix == ".md" else enumerate(text.splitlines(), 1)
 	hits = [f"{_rel(path)}:{n}: {line}" for n, line in lines if PHASE_RE.search(line.replace(DOCTYPE_NAME, ""))]
 	assert not hits, f"/{PHASE_RE.pattern}/ is not permitted; say 'line profiling': {hits}"
+
+
+# APP-1: the sample report and the capture notes come from a real machine and site. The site
+# publishes them.
+_PRIVATE_MARKERS = {
+	"home folder": r"/home/(?!frappe(?![\w.-]))[\w.-]+",
+	"macOS home folder": r"/Users/[\w.-]+",
+	"Claude folder": r"(?<![\w-])\.claude(?![\w-])",
+	"worktree path": r"worktrees",
+	"local port": r"localhost:\d+",
+	"IPv4 address": r"(?<![\w.])(?!(?:127\.0\.0\.1|0\.0\.0\.0)(?!\d))(?:\d{1,3}\.){3}\d{1,3}(?!\w|\.\d)",
+	"session id": r"\bsid=",
+	"bearer token": r"\bBearer\b",
+	"e-mail address": (
+		r"[\w.+-]+@(?!(?:[\w-]+\.)*(?:example\.com|aerele\.in)(?![\w-]|\.\w))(?:[\w-]+\.)+[A-Za-z]{2,}"
+	),
+}
+
+
+def _private_files():
+	docs = _APP / "docs"
+	return sorted(
+		p for pattern in ("samples/*.html", "samples/*.md", "assets/*.md") for p in docs.glob(pattern)
+	)
+
+
+def _private_hits(text):
+	"""(line number, marker name) for each private marker, also in escaped and URL-encoded text."""
+	hits = set()
+	for number, line in enumerate(text.splitlines(), 1):
+		for form in (line, unquote(html.unescape(line))):
+			hits |= {(number, name) for name, pattern in _PRIVATE_MARKERS.items() if re.search(pattern, form)}
+	return sorted(hits)
+
+
+def test_the_published_sample_and_capture_notes_hold_no_private_marker():
+	files = _private_files()
+	assert _APP / "docs" / "samples" / "sample-report.html" in files
+	# the value is not printed: a CI log is public
+	hits = [f"{_rel(p)}:{n}: {name}" for p in files for n, name in _private_hits(p.read_text())]
+	assert not hits, f"remove the private text (see _PRIVATE_MARKERS): {hits}"
+
+
+@pytest.mark.parametrize(
+	"text,marker",
+	[
+		("/home/dev/bench/apps/x.py", "home folder"),
+		("/home/frappe-dev/x", "home folder"),
+		("vscode://file%2Fhome%2Fdev%2Fx.py", "home folder"),
+		("/Users/dev/bench", "macOS home folder"),
+		("&#47;Users&#47;dev&#47;bench", "macOS home folder"),
+		("~/.claude/plans/a.md", "Claude folder"),
+		("/srv/app/worktrees/a", "worktree path"),
+		("http://localhost:8000/app", "local port"),
+		("host 10.0.0.5.", "IPv4 address"),
+		("127.0.0.10", "IPv4 address"),
+		("/api/method/x?sid=abc123", "session id"),
+		("Authorization: Bearer abc", "bearer token"),
+		("dev@realcompany.com", "e-mail address"),
+		("a@example.com.evil.io", "e-mail address"),
+	],
+)
+def test_the_private_scan_finds_each_marker(text, marker):
+	assert (1, marker) in _private_hits(text)
+
+
+@pytest.mark.parametrize(
+	"text",
+	[
+		"/home/frappe/frappe-bench/apps/erpnext",
+		"127.0.0.1 0.0.0.0 version 0.12.197",
+		"a@example.com b@mail.example.com hello@aerele.in.",
+		"@frappe.whitelist() and https://docs.claude.com/en",
+		"the /home/<user> and /Users/ folders",
+	],
+)
+def test_the_private_scan_permits_synthetic_text(text):
+	assert not _private_hits(text)
 
 
 def test_the_changelog_has_an_entry_for_the_current_version():
@@ -838,3 +926,297 @@ def test_the_doc_quotes_the_index_advice_text_the_code_shows(document, key):
 	quote = _index_advice_text(key)
 	found = quote in text
 	assert found, f"{document}: quote the {key} text of the code: {quote!r}"
+
+
+# ----------------------------------------------------------------------------------------
+# Playground
+# The Playground (docs/playground/): a static tour of Optimus with sample data.
+# ----------------------------------------------------------------------------------------
+
+_PLAYGROUND = _APP / "docs" / "playground"
+_PILL_CSS = _APP / "optimus" / "public" / "css" / "floating_widget.css"
+_LABEL_SOURCES = (
+	"optimus/public/js/floating_widget.js",
+	"optimus/public/js/optimus_pill_state.js",
+	"optimus/optimus/doctype/optimus_session/optimus_session.js",
+)
+# The literal of a __(), ui() or setting() call. Group 2 is the source text, escapes included.
+_LITERAL = r"""\(\s*(["'])((?:\\.|(?!\1).)*)\1"""
+_PLAYGROUND_CSP = (
+	"default-src 'self'; img-src 'self' data:; style-src 'self'; base-uri 'none'; form-action 'none'"
+)
+_SAMPLE_SECTIONS = ["findings", "line-drilldown", "per-action", "top-queries"]
+
+
+def _calls(name, text):
+	return {m[1] for m in re.findall(rf"\b{name}{_LITERAL}", text)}
+
+
+def _field_labels(path):
+	return {field["label"] for field in json.loads(path.read_text())["fields"] if field.get("label")}
+
+
+def _code_labels():
+	"""Each label that the widget, the pill, the session form and the session fields show."""
+	labels = _field_labels(_SESSION_JSON)
+	for source in _LABEL_SOURCES:
+		labels |= _calls("__", (_APP / source).read_text(encoding="utf-8"))
+	return labels
+
+
+def _playground(name):
+	return (_PLAYGROUND / name).read_text(encoding="utf-8")
+
+
+def test_the_playground_labels_are_those_of_the_code():
+	script = _playground("playground.js")
+	page = "docs/playground/playground.js"
+	used = _calls("ui", script)
+	assert len(used) > 40, f"{page}: only {len(used)} ui() labels"
+	assert not used - _code_labels(), f"{page}: no code shows these ui() labels: {used - _code_labels()}"
+	settings_used = _calls("setting", script)
+	unknown = settings_used - _field_labels(_SETTINGS_JSON)
+	assert settings_used and not unknown, f"{page}: setting() names no field of Optimus Settings: {unknown}"
+	states_used = _calls("status", script)
+	unknown = states_used - _status_options()
+	assert states_used and not unknown, f"{page}: status() names no session status: {unknown}"
+
+
+def test_the_playground_page_holds_no_label():
+	page = _playground("index.html")
+	values = re.findall(r"""\b(?:aria-label|title|alt|value|placeholder)="([^"]*)\"""", page)
+	assert values
+	texts = [re.sub(r"<!--.*?-->|<[^>]*>", " ", page, flags=re.S), *values]
+	texts = [html.unescape(text) for text in texts]
+	held = sorted(
+		label
+		for label in _code_labels()
+		if len(label) >= 4 and any(re.search(rf"(?<!\w){re.escape(label)}(?!\w)", text) for text in texts)
+	)
+	assert not held, f"docs/playground/index.html holds labels of the code; move them to playground.js: {held}"
+
+
+def test_the_playground_says_that_it_is_simulated():
+	page = _playground("index.html")
+	sentence = "A simulated tour. Optimus does not run on this page."
+	name = "docs/playground/index.html"
+	assert page.count(sentence) == 3, f"{name}: {sentence!r} must be in the title, banner and footer"
+	assert re.search(rf"<title>[^<]*{re.escape(sentence)}</title>", page), f"{name}: <title> lacks {sentence!r}"
+	assert f"<footer>{sentence}</footer>" in page, f"{name}: <footer> must be {sentence!r}"
+	assert 'type="password"' not in page + _playground("playground.js"), "the Playground has a password field"
+
+
+def test_the_playground_blocks_outside_requests_and_inline_styles():
+	page = _playground("index.html")
+	first = re.search(r"<head>\s*(<[^>]*>)", page)[1]
+	assert first == f'<meta http-equiv="Content-Security-Policy" content="{_PLAYGROUND_CSP}">'
+	assert "<style" not in page
+	script = _playground("playground.js")
+	assert not re.search(r"""\sstyle\s*=|setAttribute\(\s*["']style""", page + script)
+	# h() passes each attribute to setAttribute, and the CSP blocks a style attribute
+	assert not re.search(r"""\bstyle["']?\s*:""", script), "playground.js: h() gets a style attribute"
+
+
+def test_the_playground_report_frame_is_boxed():
+	frames = re.findall(r"<iframe\b[^>]*>", _playground("index.html"))
+	assert len(frames) == 1
+	assert 'sandbox="allow-same-origin"' in frames[0] and 'title="Sample Optimus report"' in frames[0]
+	assert "src=" not in frames[0]  # the script sets it on the first report step
+
+
+def test_the_playground_uses_the_classes_of_the_pill():
+	script, css = _playground("playground.js"), _PILL_CSS.read_text(encoding="utf-8")
+	used = set(re.findall(r"\bfp-[\w-]+", script))
+	assert {"fp-label", "fp-elapsed", "fp-state-inactive"} <= used
+	assert not used - set(re.findall(r"\.(fp-[\w-]+)", css))
+	assert "frappe-profiler-widget" in script and "#frappe-profiler-widget" in css
+
+
+def test_the_playground_has_18_steps():
+	numbers = re.findall(r"^\tstep\((\d+),", _playground("playground.js"), re.M)
+	assert [int(n) for n in numbers] == list(range(1, 19)), (
+		f"docs/playground/playground.js: the '\\tstep(N,' lines must be 1 to 18, found {numbers}"
+	)
+
+
+def _playground_targets():
+	"""Each href and src of the page, and each file name that the script holds."""
+	targets = re.findall(r"""\b(?:href|src)\s*=\s*"([^"]*)\"""", _playground("index.html"))
+	targets += re.findall(r"""["']([\w./-]+\.(?:html|png|gif|css|js)(?:#[\w-]*)?)["']""", _playground("playground.js"))
+	return [t for t in targets if not t.startswith("data:")]
+
+
+def _playground_link_is_broken(target):
+	"""The page is served at <site>/playground/, so a relative link is a site address."""
+	if re.match(r"[a-z][a-z0-9+.-]*:|//", target, re.I):
+		return _is_broken(_PLAYGROUND / "index.html", target)
+	address, _, anchor = target.partition("#")
+	page = posixpath.normpath(posixpath.join("playground", address))
+	if page.startswith(("..", "/")):
+		return True
+	if page == "playground/floating_widget.css":  # the build copies it, git does not hold it
+		path = _PILL_CSS
+	else:
+		path = _site_file("" if page == "." else page)
+	if path is None or not path.is_file():
+		return True
+	return bool(anchor) and not _has_anchor(path, anchor)
+
+
+def test_the_playground_links_resolve():
+	targets = _playground_targets()
+	sections = sorted(t.split("#")[1] for t in targets if "sample-report.html#" in t)
+	assert sections == _SAMPLE_SECTIONS, (
+		f"docs/playground: the sample-report.html# links are {sections}, expected {_SAMPLE_SECTIONS}"
+	)
+	for needed in ("sales-invoice.png", "../playground/floating_widget.css"):
+		assert needed in targets, f"docs/playground: no reference to {needed!r}"
+	broken = [t for t in targets if _playground_link_is_broken(t)]
+	assert not broken, f"docs/playground: broken links {broken}"
+
+
+@pytest.mark.parametrize(
+	"target,broken",
+	[
+		("../getting-started/", False),
+		("../", False),
+		("../samples/sample-report.html#findings", False),
+		("../samples/sample-report.html#no-such-section", True),
+		("../no-such-page/", True),
+		("../../README.md", True),
+		("no-such-frame.png", True),
+		("../playground/floating_widget.css", False),
+	],
+)
+def test_the_playground_link_check_maps_each_target(target, broken):
+	assert _playground_link_is_broken(target) is broken
+
+
+def test_the_playground_script_parses():
+	if not shutil.which("node"):
+		pytest.skip("node not installed")
+	path = str(_PLAYGROUND / "playground.js")
+	result = subprocess.run(["node", "--check", path], capture_output=True, text=True)
+	assert result.returncode == 0, result.stderr
+
+
+# Playground: the tour types figures and finding titles of the sample report by hand. A new
+# sample fails these tests until the tour agrees. Two forms are not the same on the two sides:
+# the session form shows a time in milliseconds ("19,370"), and the report shows seconds
+# ("19.37s"). The picker shows one decimal ("891.0ms"), and the call tree of the report shows
+# none ("891ms").
+
+
+def _sample_text():
+	"""The text that a reader of the sample report sees, with single spaces."""
+	page = (_APP / "docs" / "samples" / "sample-report.html").read_text(encoding="utf-8")
+	page = re.sub(r"<(script|style)\b.*?</\1>", " ", page, flags=re.S)
+	return " ".join(html.unescape(re.sub(r"<[^>]*>", " ", page)).split())
+
+
+def _mock_field(label):
+	"""The value that the mock session form shows for a field."""
+	pattern = rf'field\(ui\("{re.escape(label)}"\), "([^"]*)"\)'
+	return re.search(pattern, _playground("playground.js"))[1]
+
+
+def _mock_finding_rows():
+	pattern = r'findingRow\("(\w+)", findingType\("([^"]+)"\), "([^"]*)"\)'
+	return re.findall(pattern, _playground("playground.js"))
+
+
+def test_the_playground_findings_are_in_the_sample():
+	rows, sample = _mock_finding_rows(), _sample_text()
+	calls = len(re.findall(r"(?<!function )\bfindingRow\(", _playground("playground.js")))
+	assert len(rows) == calls == 6
+	missing = [f"{severity} {title}" for severity, _, title in rows if f"{severity} {title}" not in sample]
+	assert not missing, missing
+
+
+def test_the_playground_finding_types_are_those_of_the_doctype():
+	used = {finding_type for _, finding_type, _ in _mock_finding_rows()}
+	unknown = used - set(_finding_types())
+	assert used and not unknown, unknown
+
+
+def test_the_playground_severity_counts_are_those_of_the_sample():
+	script = _playground("playground.js")
+	counts = {name: number for number, name in re.findall(r'"(\d+) (High|Medium|Low)"', script)}
+	assert f"{counts['High']} high · {counts['Medium']} medium · {counts['Low']} low" in _sample_text()
+
+
+def test_the_playground_totals_are_those_of_the_sample():
+	def number(label):
+		return int(_mock_field(label).replace(",", ""))
+
+	# the total row of the per-action table: actions, duration, queries, query time
+	row = "Total / {} actions {:.2f}s {} {:.2f}s".format(
+		number("Total Requests"),
+		number("Total Duration (ms)") / 1000,
+		number("Total Queries"),
+		number("Total Query Time (ms)") / 1000,
+	)
+	assert row in _sample_text(), row
+
+
+def test_the_playground_picker_functions_are_in_the_sample():
+	rows = re.findall(r'row\("([\w.]+)", " \(([\d.]+m?s) ·', _playground("playground.js"))
+	assert len(rows) == 3
+	sample = _sample_text()
+	for dotted, time in rows:
+		module, function = dotted.rsplit(".", 1)
+		path = re.escape(module.replace(".", "/") + ".py")
+		frame = rf"(?<![\w.]){function} {path}:\d+ · {re.escape(time.replace('.0ms', 'ms'))}"
+		assert re.search(frame, sample), (dotted, time)
+
+
+def test_the_playground_session_and_query_floor_are_those_of_the_sample():
+	script, sample = _playground("playground.js"), _sample_text()
+	assert re.search(r'var SESSION = "([^"]+)"', script)[1] in sample
+	assert "more than 10 ms" in script and "No queries cleared the 10ms display floor" in sample
+
+
+@pytest.mark.parametrize("helper", ["ui", "setting", "status", "desk", "findingType"])
+def test_each_label_helper_takes_a_literal(helper):
+	"""A label from a variable would pass the label checks without a look."""
+	script = _playground("playground.js")
+	calls = len(re.findall(rf"(?<!function )\b{helper}\(", script))
+	literal = len(re.findall(rf"\b{helper}{_LITERAL}", script))
+	assert calls and calls == literal, (
+		f"docs/playground/playground.js: give each {helper}( call a literal text: "
+		f"{calls} calls, {literal} literal"
+	)
+
+
+def test_no_name_in_the_script_hides_a_label_helper():
+	script = _playground("playground.js")
+	parameters = ",".join(re.findall(r"function\s*\w*\(([^)]*)\)", script))
+	hidden = {"ui", "setting", "status", "desk", "findingType"}
+	declared = {name.strip() for name in parameters.split(",")}
+	assert not declared & hidden, declared & hidden
+
+
+def test_the_playground_picker_ticks_no_function_for_the_user():
+	"""As the real dialog: it ticks no framework function (line_profile/picker.py, "recommended")."""
+	script = _playground("playground.js")
+	assert 'h("input", { type: "checkbox", class: "pick" })' in script
+	assert "☑" not in script
+	assert 'ui("Pick at least one function to line-profile.")' in script
+
+
+def test_the_playground_report_loses_its_outside_links():
+	"""The CSP blocks such a link, and the frame then shows an error page for the rest of the tour."""
+	script = _playground("playground.js")
+	assert """querySelectorAll('a[href]:not([href^="#"])')""" in script
+	assert 'removeAttribute("href")' in script
+	# a frame that left the sample gets a new frame
+	assert "reloadReport" in script and "frame.cloneNode(false)" in script
+
+
+def test_the_playground_has_links_that_need_no_script():
+	page = _playground("index.html")
+	noscript = re.search(r"<noscript>(.*?)</noscript>", page, re.S)[1]
+	assert 'href="../samples/sample-report.html"' in noscript and 'href="../"' in noscript
+	assert re.search(r'<p class="banner">[^\n]*<a href="\.\./">', page)
+	fallback = re.search(r'<p class="fallback">(.*?)</p>', page, re.S)[1]
+	assert 'href="../samples/sample-report.html"' in fallback

@@ -2,6 +2,10 @@
 
 Optimus makes one HTML report for each session. It renders the report from `templates/report.html`. The file is self-contained, so you can open it without your bench.
 
+![Animation that jumps through the sample report: the top, Line-Level Drilldown, then Findings.](assets/report-findings.gif)
+
+The animation shows parts of the [sample report](samples/sample-report.html). It plays one time. If it does not play, see the [still image](assets/report-findings.png) of the Findings section.
+
 ## What the report contains
 
 A section shows only when it has data. The report has these parts, in this order:
@@ -23,6 +27,8 @@ A section shows only when it has data. The report has these parts, in this order
 15. **Hot frames** and the slowest queries of your app.
 16. **Queries per action** and **Time spent per database table**.
 17. **How to read this report** and the footer.
+
+![The section Line-Level Drilldown with hits and time for each line of two ERPNext functions.](assets/report-line-drilldown.png)
 
 **Queries per action** lists the slowest queries, each with its action and callsite. The function that issued the query shows below the callsite. A callsite link opens the file in VS Code or Cursor. For a Server Script, the link opens the script on the Desk.
 

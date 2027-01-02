@@ -11,6 +11,10 @@ Optimus is a flow-aware performance profiler for Frappe and ERPNext. You press S
 
 Read the documentation at <https://aerele.github.io/optimus/>.
 
+![The top of the sample report with the session name and the headline.](docs/assets/report-overview.png)
+
+Read the [public sample report](https://aerele.github.io/optimus/samples/sample-report.html). It comes from a demo site with synthetic data. In the sample report, the CPU and memory findings come from the busy recording host. You can also try the [Playground](https://aerele.github.io/optimus/playground/), a simulated tour of Optimus with sample data.
+
 ## Demo
 
 Start a session, run a real slow flow, press **Stop**, and open the report.
@@ -45,6 +49,10 @@ Optimus needs Frappe v15 or v16. Read [Get started](docs/getting-started.md) for
 10. Click **Open Report** or **Download Report**. Then confirm.
 
 If a step does not work, read [Troubleshooting](docs/troubleshooting.md).
+
+[![A submitted Sales Invoice with the pill in the state Report ready.](docs/assets/stop-to-ready.png)](docs/assets/stop-to-ready.gif)
+
+Select the image to see the animation of steps 6 and 7. The animation is faster than real time, because it shortens the wait for the analysis.
 
 ## Comparison
 

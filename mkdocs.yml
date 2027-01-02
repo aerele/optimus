@@ -46,6 +46,8 @@ nav:
       - HMAC envelope: HMAC-ENVELOPE.md
       - Frappe code review checklist: frappe-quality-review.md
       - Frappe data-layer idioms: frappe-app-dev-idioms.md
+  # Last, so that no page footer of a reading path leads out of the docs to it.
+  - Playground: playground/index.html
 
 # Notes for maintainers. They are published, but they have no menu entry.
 not_in_nav: |

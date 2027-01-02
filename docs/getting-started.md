@@ -56,13 +56,34 @@ The lists do not change when you install an app later. If **Tracked Apps** has r
 
 1. Open the Desk as a System Manager, or reload an open Desk tab. A grey **Profiler** button, the pill, is at the bottom right.
 2. Click **Profiler**. The **Start profiling session** dialog opens.
+
+    ![The dialog "Start profiling session" with the session label "Invoice submit", a note and the button Start.](assets/start-dialog.png)
+
 3. Type a **Session label**, or keep the default.
 4. Click **Start**. The button turns green and shows **Recording** and the elapsed time.
 5. Run your flow. For example, save a Sales Invoice and submit it.
 6. Click the button one time to stop. The button shows **Stopping…** and then **Analyzing…**.
+
+    ![The floating widget in seven states: Profiler, Recording, Stopping, Analyzing 20%, Report ready, Line profiling recording and Line profiling report ready.](assets/pill-states.png)
+
 7. Wait for the **Optimus Session ready** popup. Click the session name in it. You can also close the popup and click the blue **Report ready** button.
+
+    ![The dialog "Optimus Session ready" with a link to the session "Invoice submit".](assets/ready-popup.png)
+
 8. On the session form, open the **Reports** group.
+
+    ![The Optimus Session form, tab Overview, with the counts of findings, the status Ready and the report file.](assets/session-overview.png)
+
+    ![The menu Reports with Download Report and Open Report.](assets/reports-menu.png)
+
 9. Click **Open Report** or **Download Report**. Then confirm.
+
+    ![The confirmation dialog that warns about private values in the downloaded report.](assets/download-confirm.png)
+
+
+![The top of the sample report with the session name and the headline.](assets/report-overview.png)
+
+The image shows the top of the [sample report](samples/sample-report.html). Your report shows your session name and your results.
 
 After you stop, Optimus waits for the background jobs of your flow. The default limit is 300 seconds.
 

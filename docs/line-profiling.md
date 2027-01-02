@@ -22,6 +22,9 @@ A session can hold 10 line-profile runs by default. Failed runs do not count. Th
 3. Tick the functions to measure.
 4. Keep **Auto-expand hot chain (recommended)** ticked.
 5. Click **Run Line-Profile Pass** in the dialog. The pill (the floating widget at the bottom right of the Desk) shows "Line profiling recording…".
+
+    ![The session form with the message that line profiling is armed.](assets/line-profile-armed.png)
+
 6. Do the same flow again with the same user.
 7. Click **Stop Line Profiling Run** on the session form, or click the pill.
 8. Wait for "Line profiling report ready". The pill shows "Line profiling analyzing…" first.
@@ -34,6 +37,10 @@ While the run records, Optimus measures the requests and background jobs of the 
 ## Pick functions
 
 The dialog is **Line Profiling: Pick Functions to Line-Profile**. It lists hot functions from the call trees of the session. It ticks each function from your apps that took 50 ms or more. It does not tick a framework function, so tick the framework functions that you want.
+
+![The dialog to pick functions for line profiling, with two functions ticked and Auto-expand hot chain on.](assets/line-profile-picker.png)
+
+The image shows framework functions from `erpnext`, after the user ticked two of them.
 
 Functions from the apps in **Ignored Apps** do not show. A new install adds the installed framework apps, such as `frappe` and `erpnext`, to that list. Framework functions that do show are in a separate list.
 

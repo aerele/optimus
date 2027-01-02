@@ -2,7 +2,7 @@
 
 Optimus is a flow-aware performance profiler for Frappe and ERPNext. You record one business flow, for example a Sales Invoice save and submit. Optimus then makes an HTML report with findings, SQL queries and stack traces.
 
-**Start here:** read [Get started](getting-started.md).
+**Start here:** read [Get started](getting-started.md). To look first, open the [sample report](samples/sample-report.html) or the [Playground](playground/index.html). In the sample report, the CPU and memory findings come from the busy recording host.
 
 ## What Optimus does
 

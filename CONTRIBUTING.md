@@ -109,6 +109,8 @@ The user docs are in `docs/`. The site <https://aerele.github.io/optimus/> shows
 - Give each topic one page. Add a new page to `nav` in `mkdocs.yml`.
 - `optimus/tests/test_docs_truth.py` compares the docs with the code. It also checks links, headings and words.
 - That test also pins some sentences to one page. If you move such a sentence, change `_PIN_HOME` in that file.
+- `optimus/tests/test_docs_truth.py` checks the Playground.
+- Before you change the sample report or an image, read [the sample guide](docs/samples/README.md) and [the image guide](docs/assets/README.md).
 
 To build the site, use Python 3.11.5 or newer in a separate virtual environment. Run `pip install -r docs/requirements.txt`. Then run `scripts/build_docs.sh`. The build fails on each warning.
 

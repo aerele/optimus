@@ -33,6 +33,8 @@ The unit tests do not need a Frappe site. The integration tests need a disposabl
 ## Docs
 
 - [Home](https://aerele.github.io/optimus/): the overview of the docs site.
+- [Playground](https://aerele.github.io/optimus/playground/): a simulated tour of Optimus with sample data.
+- [Sample report](https://aerele.github.io/optimus/samples/sample-report.html): one HTML report that Optimus wrote for synthetic data.
 
 ### Use
 
@@ -66,3 +68,5 @@ The unit tests do not need a Frappe site. The integration tests need a disposabl
 - [CONTRIBUTING](https://github.com/aerele/optimus/blob/main/CONTRIBUTING.md): development and tests.
 - [SECURITY](https://github.com/aerele/optimus/blob/main/SECURITY.md): the security policy and known limitations.
 - [CLAUDE.md](https://github.com/aerele/optimus/blob/main/CLAUDE.md): the guide for coding agents.
+- [Screenshot notes](https://aerele.github.io/optimus/assets/): how maintainers make the images of the docs.
+- [Sample report notes](https://aerele.github.io/optimus/samples/): how maintainers make the sample report.

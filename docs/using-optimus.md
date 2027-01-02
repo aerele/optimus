@@ -56,6 +56,10 @@ The diagram as text:
 2. Type a **Session label** of 140 characters or less. Optimus fills a default from the current page and time.
 3. Click **Start**.
 
+![Animation: a click on the Profiler pill, the label "Invoice submit", a click on Start, then the pill shows Recording.](assets/start-recording.gif)
+
+The animation shows these steps on the Sales Invoice list. It plays one time. If it does not play, see the [still image of the last frame](assets/start-recording.png).
+
 The label is the name of the session in the list. Use a name that you can find later, for example `SI submit, 100 items`.
 
 The dialog keeps your typed label when you close it or when the start fails. It keeps the label only while you stay on the same page.
@@ -78,6 +82,10 @@ A popup tells you when a session is ready, failed or has no data. It gives a lin
 
 The popup has one of these titles: **Optimus Session ready**, **Optimus Session has no data** or **Optimus analysis failed**. It opens one time for each run, only in a visible tab, for the user who recorded. While you type or another dialog is open, it waits for about 30 seconds at most. It does not open when you are already on that session form.
 
+![Animation, faster than real time: the pill shows Recording, Stopping and Analyzing with a percentage, then the dialog "Optimus Session ready" shows.](assets/stop-to-ready.gif)
+
+The animation shows a stop, the analysis and the popup. The animation speeds up the wait for the analysis. The animation plays one time. If it does not play, see the [still image of the last frame](assets/stop-to-ready.png).
+
 ## The session form
 
 Each session is one **Optimus Session** record. The form has these tabs:
@@ -89,6 +97,8 @@ Each session is one **Optimus Session** record. The form has these tabs:
 | **Recording** | The **Actions** table and the **Background Jobs** table. |
 | **Line Profiling** | The **Line Profiling Runs** table. |
 | **Technical** | **AI Usage** and **Profiler Health**. |
+
+![The Optimus Session form, tab Findings, with a table of type, severity, title, impact and count.](assets/session-findings.png)
 
 ## Form buttons
 

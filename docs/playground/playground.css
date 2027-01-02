@@ -1,0 +1,737 @@
+/* Optimus Playground: a plain Desk-like shell. The pill styles come from floating_widget.css. */
+
+:root {
+	color-scheme: light;
+	--ink: #171717;
+	--mute: #5f6368;
+	--line: #e6e6e8;
+	--soft: #f7f7f8;
+	--card: #ffffff;
+	--accent: #c2410c;
+	/* The height of the strip for the pill at the bottom of the stage. */
+	--pill-space: 64px;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+[hidden] {
+	display: none !important;
+}
+
+body {
+	margin: 0;
+	display: flex;
+	flex-direction: column;
+	min-height: 100vh;
+	background: var(--soft);
+	color: var(--ink);
+	font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.banner,
+footer {
+	margin: 0;
+	padding: 6px 16px;
+	text-align: center;
+	font-size: 13px;
+	background: #fef3c7;
+	color: #713f12;
+}
+
+.banner a {
+	color: inherit;
+}
+
+.banner {
+	position: sticky;
+	top: 0;
+	/* Above the pill and the dialogs, so it always shows. */
+	z-index: 2100;
+	font-weight: 600;
+}
+
+footer {
+	background: var(--card);
+	border-top: 1px solid var(--line);
+	color: var(--mute);
+}
+
+.tour {
+	flex: 1;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 330px;
+	grid-template-areas: "stage panel";
+}
+
+/* ---- tour panel ---- */
+
+.panel {
+	grid-area: panel;
+	padding: 16px 20px;
+	background: var(--card);
+	border-left: 1px solid var(--line);
+}
+
+.panel h1 {
+	margin: 0 0 8px;
+	font-size: 20px;
+}
+
+.progress {
+	height: 5px;
+	border-radius: 3px;
+	background: var(--line);
+	overflow: hidden;
+}
+
+.progress span {
+	display: block;
+	height: 100%;
+	background: var(--accent);
+	transition: width 0.2s ease;
+}
+
+.count {
+	margin: 10px 0 4px;
+	font-size: 13px;
+	color: var(--mute);
+}
+
+#instruction {
+	margin: 0 0 14px;
+}
+
+.controls {
+	display: flex;
+	gap: 8px;
+}
+
+.controls button {
+	flex: 1;
+	min-height: 44px;
+	border: 1px solid #c9c9cc;
+	border-radius: 8px;
+	background: var(--card);
+	color: var(--ink);
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.controls #next {
+	background: var(--ink);
+	border-color: var(--ink);
+	color: #ffffff;
+}
+
+.controls button[aria-disabled="true"] {
+	opacity: 0.45;
+	cursor: default;
+}
+
+button:focus-visible,
+a:focus-visible {
+	outline: 3px solid #2563eb;
+	outline-offset: 2px;
+}
+
+.more {
+	padding-left: 18px;
+}
+
+/* ---- the stage ---- */
+
+.stage {
+	grid-area: stage;
+	position: relative;
+	/* Makes this box the containing block of the fixed pill, so the pill sits in the Desk. */
+	contain: layout;
+	display: flex;
+	height: calc(100vh - 68px);
+	min-height: 520px;
+	overflow: hidden;
+}
+
+.side {
+	flex: 0 0 48px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 18px;
+	padding-top: 18px;
+	background: var(--card);
+	border-right: 1px solid var(--line);
+}
+
+.side span {
+	width: 20px;
+	height: 20px;
+	border-radius: 5px;
+	background: var(--line);
+}
+
+.screen {
+	flex: 1;
+	min-width: 0;
+	overflow: auto;
+	padding: 16px;
+	/* The screen stops above the pill, so the pill never covers a control of the screen. */
+	margin-bottom: var(--pill-space);
+}
+
+.screen > * {
+	max-width: 760px;
+	margin: 0 auto 12px;
+}
+
+.head {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	align-items: center;
+	gap: 8px;
+}
+
+.title {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.title h2 {
+	margin: 0;
+	font-size: 19px;
+}
+
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.chip {
+	padding: 1px 9px;
+	border-radius: 999px;
+	background: #e8f1fd;
+	color: #1d4ed8;
+	font-size: 12px;
+}
+
+.btn {
+	display: inline-block;
+	padding: 6px 12px;
+	border: 1px solid var(--line);
+	border-radius: 7px;
+	background: #f0f0f2;
+	color: var(--ink);
+	font: inherit;
+	font-size: 13px;
+	font-weight: 500;
+}
+
+button.btn,
+button.tab,
+button.item,
+button.optimus-session-link {
+	cursor: pointer;
+}
+
+.btn.primary {
+	background: var(--ink);
+	border-color: var(--ink);
+	color: #ffffff;
+}
+
+.card {
+	padding: 14px 16px;
+	background: var(--card);
+	border: 1px solid var(--line);
+	border-radius: 10px;
+}
+
+.card h4,
+.dialog h4 {
+	margin: 0 0 8px;
+	font-size: 14px;
+}
+
+.card p {
+	margin: 0 0 8px;
+}
+
+.card p:last-child {
+	margin-bottom: 0;
+}
+
+.tiles {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+}
+
+.tiles span {
+	flex: 1 1 140px;
+	padding: 22px 14px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+}
+
+.frame img {
+	display: block;
+	width: 100%;
+	max-width: 561px;
+	height: auto;
+	margin: 0 auto;
+}
+
+.tabs {
+	display: flex;
+	gap: 4px;
+	overflow-x: auto;
+	border-bottom: 1px solid var(--line);
+}
+
+.tab {
+	flex: none;
+	padding: 8px 10px;
+	border: 0;
+	border-bottom: 2px solid transparent;
+	background: none;
+	color: var(--mute);
+	font: inherit;
+	font-size: 14px;
+}
+
+.tab.active {
+	border-bottom-color: var(--ink);
+	color: var(--ink);
+}
+
+.fields {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+	gap: 10px;
+}
+
+.field span {
+	display: block;
+	font-size: 12px;
+	color: var(--mute);
+}
+
+.field strong {
+	display: block;
+	padding: 6px 10px;
+	border-radius: 7px;
+	background: var(--soft);
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+
+.badges {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+
+.sev {
+	display: inline-block;
+	padding: 1px 8px;
+	border-radius: 999px;
+	font-size: 12px;
+	font-weight: 600;
+}
+
+.sev.high {
+	background: #fdecec;
+	color: #a11d1d;
+}
+
+.sev.medium {
+	background: #fdf0e1;
+	color: #8a4b08;
+}
+
+.sev.low {
+	background: #e8f1fd;
+	color: #1b4ba8;
+}
+
+.findings {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.findings li {
+	display: grid;
+	grid-template-columns: 70px 120px minmax(0, 1fr);
+	gap: 8px;
+	align-items: start;
+	padding: 8px 0;
+	border-top: 1px solid var(--line);
+	font-size: 13px;
+}
+
+.findings .sev {
+	justify-self: start;
+}
+
+.findings .what,
+.path {
+	overflow-wrap: anywhere;
+}
+
+.menu {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 2px;
+}
+
+.menu-group {
+	font-size: 12px;
+	color: var(--mute);
+}
+
+.menu .item {
+	padding: 6px 14px;
+	border: 1px solid var(--line);
+	border-radius: 7px;
+	background: var(--card);
+	color: var(--ink);
+	font: inherit;
+	font-size: 13px;
+}
+
+.menu .item.active {
+	background: #f0f0f2;
+	font-weight: 600;
+}
+
+/* ---- dialogs ---- */
+
+.overlay {
+	position: absolute;
+	inset: 0;
+	z-index: 1040;
+	display: flex;
+	overflow: auto;
+	padding: 16px;
+	background: rgba(0, 0, 0, 0.35);
+}
+
+.dialog {
+	width: min(560px, 100%);
+	margin: auto;
+	background: var(--card);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	box-shadow: 0 8px 30px rgba(0, 0, 0, 0.14);
+}
+
+.screen > .dialog.inline {
+	margin: 0 auto 12px;
+}
+
+/* The dialog stays above the pill, and its body scrolls, so its buttons are always in view. */
+.overlay {
+	padding-bottom: var(--pill-space);
+}
+
+.overlay .dialog {
+	display: flex;
+	flex-direction: column;
+	max-height: 100%;
+}
+
+.overlay .dialog > * {
+	flex: none;
+}
+
+.overlay .dialog > .dialog-body {
+	flex: 0 1 auto;
+	min-height: 0;
+	overflow: auto;
+}
+
+.dialog h3 {
+	margin: 0;
+	padding: 12px 16px;
+	border-bottom: 1px solid var(--line);
+	font-size: 16px;
+}
+
+.dialog-body {
+	padding: 12px 16px;
+}
+
+.dialog-body p {
+	margin: 0 0 8px;
+}
+
+.dialog-foot {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 10px 16px;
+	border-top: 1px solid var(--line);
+}
+
+.dialog-foot:empty {
+	display: none;
+}
+
+.label {
+	font-size: 13px;
+	color: var(--mute);
+}
+
+.input {
+	padding: 7px 10px;
+	border-radius: 7px;
+	background: #f0f0f2;
+}
+
+.input.tall {
+	min-height: 56px;
+	color: var(--mute);
+}
+
+.help {
+	font-size: 13px;
+	color: var(--mute);
+}
+
+.check {
+	display: block;
+	font-size: 14px;
+}
+
+.fp-tree label {
+	display: block;
+	padding: 3px 0;
+	cursor: pointer;
+}
+
+.optimus-session-link {
+	display: inline;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: #1d4ed8;
+	font: inherit;
+}
+
+.fp-tree {
+	margin-bottom: 12px;
+	padding: 8px 10px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	font-size: 13px;
+}
+
+.fp-tree .path {
+	flex: 1;
+	min-width: 0;
+	margin-right: 6px;
+}
+
+.fp-tree input {
+	flex: none;
+	margin-right: 6px;
+}
+
+.example {
+	display: inline-block;
+	padding: 2px 10px;
+	border: 1px dashed #b45309;
+	border-radius: 6px;
+	background: #fffbeb;
+	color: #92400e;
+	font-weight: 700;
+}
+
+pre {
+	margin: 0 0 8px;
+	padding: 10px;
+	overflow-x: auto;
+	border-radius: 7px;
+	background: var(--soft);
+	font-size: 12px;
+}
+
+.note {
+	font-size: 14px;
+}
+
+.banner-card {
+	border-color: #f59e0b;
+	background: #fffbeb;
+	overflow-wrap: anywhere;
+}
+
+.states li {
+	padding: 4px 0;
+	color: var(--mute);
+}
+
+.states li.active {
+	color: var(--ink);
+	font-weight: 700;
+}
+
+.toast {
+	position: absolute;
+	/* Above the pill, and clear of the buttons at the top of a form. */
+	bottom: 72px;
+	left: 12px;
+	z-index: 2000;
+	max-width: min(360px, calc(100% - 24px));
+	padding: 10px 14px;
+	border: 1px solid var(--line);
+	border-left: 4px solid #1d4ed8;
+	border-radius: 8px;
+	background: var(--card);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+	font-size: 13px;
+	/* A toast takes no click from the screen under it. */
+	pointer-events: none;
+}
+
+.toast.green {
+	border-left-color: #15803d;
+}
+
+.toast.orange {
+	border-left-color: #b45309;
+}
+
+
+/* ---- the sample report ---- */
+
+.report {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	padding: 10px;
+}
+
+.callout {
+	margin: 0 0 8px;
+	padding: 8px 12px;
+	border: 2px solid var(--accent);
+	border-radius: 8px;
+	background: #fff7ed;
+	font-size: 14px;
+}
+
+.fallback {
+	margin: 6px 0 0;
+	font-size: 13px;
+}
+
+.report iframe {
+	flex: 1;
+	width: 100%;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--card);
+}
+
+/* The control to use on this step. */
+.tour-target,
+#frappe-profiler-widget.tour-target {
+	outline: 3px solid var(--accent);
+	outline-offset: 3px;
+}
+
+/* The tab row clips what is outside it. */
+.tabs .tour-target {
+	outline-offset: -3px;
+}
+
+.tour-target:focus-visible,
+#frappe-profiler-widget.tour-target:focus-visible {
+	outline: 3px solid #2563eb;
+}
+
+@media (max-width: 900px) {
+	.tour {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-areas: "panel" "stage";
+		align-content: start;
+	}
+
+	.panel {
+		border-left: 0;
+		border-bottom: 1px solid var(--line);
+		padding: 12px 16px;
+	}
+
+	/* Short enough that the instruction and the pill fit in one view. */
+	.stage {
+		height: 62vh;
+		min-height: 340px;
+	}
+}
+
+@media (max-width: 600px) {
+	.side {
+		display: none;
+	}
+
+	.screen {
+		padding: 12px 10px;
+	}
+
+	.findings li {
+		grid-template-columns: 70px minmax(0, 1fr);
+	}
+
+	.findings .what {
+		grid-column: 1 / -1;
+	}
+
+	/* The times go below the path, which needs the full width. */
+	.fp-tree .fp-rowline {
+		flex-wrap: wrap;
+	}
+
+	.fp-tree .optimus-picker-meta {
+		flex-basis: 100%;
+		padding-left: 40px;
+	}
+}
+
+/* The system colours remove backgrounds, and they paint a transparent border. */
+@media (forced-colors: active) {
+	.progress {
+		border: 1px solid CanvasText;
+	}
+
+	.progress span {
+		forced-color-adjust: none;
+		background: Highlight;
+	}
+
+	.tab {
+		border-bottom-width: 0;
+	}
+
+	.tab.active {
+		border-bottom-width: 5px;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	* {
+		transition: none !important;
+		animation: none !important;
+		scroll-behavior: auto !important;
+	}
+}
