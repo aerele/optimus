@@ -66,6 +66,7 @@ _NO_PHASE_WORDING_DOCS = [
 # this list in the commit that rewrites or creates it.
 _SLUG_CHECKED_DOCS: list[str] = [
 	"docs/AI-FIXING.md",
+	"docs/AI-REFRESH.md",
 ]
 
 
