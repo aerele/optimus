@@ -28,14 +28,19 @@ _ROW = re.compile(r"^\| \*\*(?P<label>.+?)\*\* \| (?P<default>[^|]+) \|.*$", re.
 
 # The page that holds each pinned sentence or table. A move of that text changes only this map.
 _PIN_HOME = {
-	"settings": "README.md",
-	"preset": "README.md",
-	"retention": "README.md",
-	"finding_types": "README.md",
-	"analyzers": "README.md",
-	"redaction": "README.md",
-	"pdf": "README.md",
+	"settings": "docs/configuration.md",
+	"preset": "docs/configuration.md",
+	"retention": "docs/configuration.md",
+	"finding_types": "docs/findings.md",
+	"analyzers": "docs/findings.md",
+	"redaction": "docs/report.md",
+	"pdf": "docs/report.md",
+	"ai_types": "docs/ai-setup.md",
+	"redaction_keys": "docs/configuration.md",
 }
+
+_README_OPENING = "Find what slows down a Frappe or ERPNext workflow."
+_README_MAX_LINES = 200
 
 _REMOVED_FEATURE_PATTERNS = {
 	"Safe report or mode": r"(?<![-\w])safe[ -](report|mode)",
@@ -65,6 +70,18 @@ _NO_PHASE_WORDING_DOCS = [
 	"docs/frappe-app-dev-idioms.md",
 	"optimus/renderer/README.md",
 	"optimus/tests_integration/README.md",
+	"docs/index.md",
+	"docs/getting-started.md",
+	"docs/using-optimus.md",
+	"docs/report.md",
+	"docs/findings.md",
+	"docs/line-profiling.md",
+	"docs/ai-setup.md",
+	"docs/configuration.md",
+	"docs/site-config.md",
+	"docs/operations.md",
+	"docs/troubleshooting.md",
+	"docs/architecture.md",
 ]
 
 # Pages where each heading must get the same anchor on GitHub and on the docs site. A file joins
@@ -79,6 +96,19 @@ _SLUG_CHECKED_DOCS: list[str] = [
 	"SECURITY.md",
 	"optimus/renderer/README.md",
 	"optimus/tests_integration/README.md",
+	"README.md",
+	"docs/index.md",
+	"docs/getting-started.md",
+	"docs/using-optimus.md",
+	"docs/report.md",
+	"docs/findings.md",
+	"docs/line-profiling.md",
+	"docs/ai-setup.md",
+	"docs/configuration.md",
+	"docs/site-config.md",
+	"docs/operations.md",
+	"docs/troubleshooting.md",
+	"docs/architecture.md",
 ]
 
 
@@ -136,7 +166,7 @@ def _setting_row(key):
 
 
 @pytest.mark.parametrize("key", settings._SENSITIVITY_KEYS)
-def test_readme_reference_values_match_profiles(key):
+def test_settings_reference_values_match_profiles(key):
 	label, row = _setting_row(key)
 	page = _PIN_HOME["settings"]
 	triplet = _TRIPLET.search(row.group(0))
@@ -147,7 +177,7 @@ def test_readme_reference_values_match_profiles(key):
 
 
 @pytest.mark.parametrize("key", settings._SENSITIVITY_KEYS)
-def test_readme_default_column_matches_defaults(key):
+def test_settings_default_column_matches_defaults(key):
 	label, row = _setting_row(key)
 	shown = row["default"].replace("`", "").strip()
 	wrong = f"{_PIN_HOME['settings']}: row {label!r} shows default {shown!r}, the code has {settings._DEFAULTS[key]}"
@@ -204,7 +234,7 @@ def _finding_types():
 	return field["options"].split("\n")
 
 
-def test_readme_analyzer_count_matches_code():
+def test_analyzer_count_sentences_match_code():
 	from optimus import analyze
 
 	page = _PIN_HOME["analyzers"]
@@ -214,14 +244,14 @@ def test_readme_analyzer_count_matches_code():
 	_holds(page, f"the {count} built-in analyzers")
 
 
-def test_readme_preset_field_count_matches_code():
+def test_preset_field_count_sentence_matches_code():
 	page = _PIN_HOME["preset"]
 	count = int(_match(page, r"One-knob preset that sets (\d+) fields")[1])
 	expected = len(settings._SENSITIVITY_KEYS)
 	assert count == expected, f"{page}: the preset sets {expected} fields, not {count}"
 
 
-def test_readme_finding_type_counts_match_enum():
+def test_finding_type_tables_match_enum():
 	page = _PIN_HOME["finding_types"]
 	section = _section(page, "Finding types")
 	enum = _finding_types()
@@ -241,7 +271,26 @@ def test_readme_finding_type_counts_match_enum():
 	)
 
 
-def test_readme_retention_sentences_match_presets():
+def test_the_ai_setup_page_lists_the_eligible_finding_types():
+	from optimus import ai_fix
+
+	page = _PIN_HOME["ai_types"]
+	listed = sorted(re.findall(r"^- (.+?)\s*$", _section(page, "Eligible finding types"), re.M))
+	expected = sorted(ai_fix.AI_ELIGIBLE_FINDING_TYPES)
+	assert listed == expected, f"{page}, '## Eligible finding types' list: {listed} != the code {expected}"
+
+
+def test_the_built_in_redaction_keys_match_code():
+	from optimus.redaction import DEFAULT_SENSITIVE_KEYS
+
+	page = _PIN_HOME["redaction_keys"]
+	sentence = _match(page, r"built-in form and header keys are (.+?)\.\s", re.S)[1]
+	listed = sorted(re.findall(r"`([^`]+)`", sentence))
+	expected = sorted(DEFAULT_SENSITIVE_KEYS)
+	assert listed == expected, f"{page}, 'The built-in form and header keys are …': {listed} != {expected}"
+
+
+def test_retention_sentences_match_presets():
 	page = _PIN_HOME["retention"]
 	days = {
 		p: int(settings._PROFILES[p]["session_retention_days"]) for p in ("Strict", "Recommended", "Relaxed")
@@ -251,7 +300,7 @@ def test_readme_retention_sentences_match_presets():
 	_holds(page, f"(Recommended {days['Recommended']}, Relaxed {days['Relaxed']})")
 
 
-def test_readme_redaction_marker_matches_code():
+def test_redaction_marker_row_matches_code():
 	from optimus.redaction import redact_sensitive
 
 	assert redact_sensitive({"password": "x"})["password"] == "<REDACTED:password>"
@@ -261,12 +310,93 @@ def test_readme_redaction_marker_matches_code():
 	assert "`<REDACTED:keyname>`" in row, f"{page}: the row '{row}' must show `<REDACTED:keyname>`"
 
 
-def test_readme_no_pdf_button_claim_matches_code():
+def test_no_pdf_button_claim_matches_code():
 	page = _PIN_HOME["pdf"]
 	_holds(page, "there is no PDF button")
 	_holds(page, "download_pdf")
 	js = "".join(p.read_text() for p in (_APP / "optimus" / "public" / "js").glob("*.js"))
 	assert "download_pdf" not in js, f"optimus/public/js now calls download_pdf: correct {page}"
+
+
+def _readme_lines():
+	return (_APP / "README.md").read_text().splitlines()
+
+
+def test_the_readme_stays_short():
+	count = len(_readme_lines())
+	assert count <= _README_MAX_LINES, f"README.md has {count} lines; move detail to docs/"
+
+
+def test_the_readme_opens_with_the_required_sentence():
+	opening = [line for line in _readme_lines() if line.strip()][:2]
+	expected = ["# Optimus", _README_OPENING]
+	assert opening == expected, f"README.md must open with the lines {expected}"
+
+
+def test_the_readme_holds_no_settings_row():
+	"""The settings reference is in docs/configuration.md, not in the README."""
+	# A layout break has a label too ("Analysis"), but it is not a setting.
+	settings_fields = [f for f in _fields().values() if not f["fieldtype"].endswith(" Break")]
+	labels = {f["label"].replace("`", "") for f in settings_fields if f.get("label")}
+	rows = _settings_rows(_readme_lines(), labels)
+	assert not rows, f"README.md repeats settings rows: {rows}"
+
+
+def _settings_rows(lines, labels):
+	"""The first cell of each table row that is a setting label, with or without bold."""
+	cells = (re.match(r"\s*\|([^|]+)\|", line) for line in lines)
+	names = (re.sub(r"[*`]|__", "", cell[1]).strip() for cell in cells if cell)
+	return [name for name in names if name in labels]
+
+
+@pytest.mark.parametrize(
+	"line,found",
+	[
+		("| **Profiler Enabled** | on |", ["Profiler Enabled"]),
+		("| Profiler Enabled | on |", ["Profiler Enabled"]),
+		("|`Profiler Enabled`| on |", ["Profiler Enabled"]),
+		("| __Profiler Enabled__ | on |", ["Profiler Enabled"]),
+		("| Profiler | on |", []),
+		("Profiler Enabled is on.", []),
+	],
+)
+def test_the_readme_row_check_reads_each_row_form(line, found):
+	assert _settings_rows([line], {"Profiler Enabled"}) == found
+
+
+_STATE_PAGE = "docs/using-optimus.md"
+_SESSION_JSON = _APP / "optimus" / "optimus" / "doctype" / "optimus_session" / "optimus_session.json"
+
+
+def _diagram_states(diagram):
+	"""The state names of a Mermaid state diagram, with each alias read as its label.
+
+	A state that the diagram declares but no arrow uses also counts.
+	"""
+	labels = {alias: label for label, alias in re.findall(r'^\s*state\s+"([^"]+)"\s+as\s+(\w+)', diagram, re.M)}
+	arrows = re.findall(r"^\s*(\[\*\]|\w+)\s*-->\s*(\[\*\]|\w+)", diagram, re.M)
+	used = {labels.get(name, name) for arrow in arrows for name in arrow if name != "[*]"}
+	return used | set(labels.values())
+
+
+def _status_options():
+	field = next(f for f in json.loads(_SESSION_JSON.read_text())["fields"] if f.get("fieldname") == "status")
+	return set(field["options"].split("\n"))
+
+
+def test_the_session_state_diagram_shows_each_status():
+	section = _section(_STATE_PAGE, "Session statuses")
+	diagram = _match(_STATE_PAGE, r"^```mermaid\n(stateDiagram.*?)^```$", re.M | re.S, text=section)[1]
+	shown, options = _diagram_states(diagram), _status_options()
+	assert shown == options, (
+		f"{_STATE_PAGE}, '## Session statuses' diagram: missing {sorted(options - shown)}, "
+		f"unknown {sorted(shown - options)}"
+	)
+
+
+def test_the_state_diagram_reader_counts_a_state_with_no_arrow():
+	diagram = 'state "Not Real" as NR\n[*] --> Ready\n'
+	assert _diagram_states(diagram) == {"Ready", "Not Real"}
 
 
 # A count in a doc equals the code. CHANGELOG.md and docs/maintenance/ record the past, and
@@ -290,6 +420,8 @@ def _subset_counts():
 	eligible = len(ai_fix.AI_ELIGIBLE_FINDING_TYPES)
 	return {
 		("docs/AI-FIXING.md", "five finding types"): eligible,
+		# "between two analyzers": any pair of them, not the number of analyzers
+		("docs/operations.md", "two analyzers"): 2,
 	}
 
 
