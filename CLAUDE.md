@@ -25,15 +25,17 @@ For JS changes run `node --check optimus/public/js/<file>.js` (`tests/test_front
 
 The report is a Jinja template (`optimus/templates/report.html`) rendered at runtime, so template or CSS edits need no asset build. They take effect on the next render (a new analyze pass, or the session's "Regenerate Reports").
 
+The user docs are in `docs/`. For their tests, build and deploy rules, read CONTRIBUTING.md, Documentation.
+
 ## Architecture
 
 The flow is capture then analyze then render.
 
 - **Capture** (`capture.py`, `session.py`, `infra_capture.py`, `redaction.py`): reuses Frappe's built-in `frappe.recorder` for SQL instead of forking it. Per-user activation is done by hook ordering in `before_request`; background jobs inherit the session through a wrapped `frappe.enqueue` that injects `_profiler_session_id`, which the worker's `before_job` hook pops. Sensitive values are redacted at capture time. Recordings live in Redis (`redis_keys.py`, `redis_schema.py`).
 
-- **Analyze** (`analyze.py`, `analyzers/`, `line_profile/`): each analyzer is a pure `analyze(recordings, context) -> AnalyzerResult` function that is testable from JSON fixtures with no DB access. `_BUILTIN_ANALYZERS` in `analyze.py` is the registry; a site-config value or a `hooks.py` `optimus_analyzers` entry can add more. Phase-2 line-level profiling lives in `line_profile/`.
+- **Analyze** (`analyze.py`, `analyzers/`, `line_profile/`): each analyzer is a pure `analyze(recordings, context) -> AnalyzerResult` function that is testable from JSON fixtures with no DB access. `_BUILTIN_ANALYZERS` in `analyze.py` is the registry; a `hooks.py` `optimus_analyzers` entry can add more. Line-level profiling lives in `line_profile/`.
 
-- **Render** (`renderer/`, `templates/report.html`): `report.html` is the single source of truth for BOTH the Safe (redacted) and Raw report modes; there is no second template. `renderer/_internal.py` is the orchestrator and per-concern submodules (`line_drilldown.py`, `source.py`, `syntax.py` and others) build the sections. `tests/test_renderer_structure_snapshot.py` locks the DOM structure (ids, class tokens, tag counts) as a template-contract canary; on a deliberate template change regenerate it with `REGENERATE_RENDERER_SNAPSHOT=1 python -m pytest optimus/tests/test_renderer_structure_snapshot.py`.
+- **Render** (`renderer/`, `templates/report.html`): `report.html` is the single source of truth for the one report that Optimus renders; there is no second template. `renderer/_internal.py` is the orchestrator and per-concern submodules (`line_drilldown.py`, `source.py`, `syntax.py` and others) build the sections. `tests/test_renderer_structure_snapshot.py` locks the DOM structure (ids, class tokens, tag counts) as a template-contract canary; on a deliberate template change regenerate it with `REGENERATE_RENDERER_SNAPSHOT=1 python -m pytest optimus/tests/test_renderer_structure_snapshot.py`.
 
 - **AI fix suggestions** (`ai_fix.py`, `ai_jobs.py`, `ai_refresh_store.py`): optional queued work after analysis or a manual refresh. SQL owns admission, claims, progress, attempts and usage; RQ delivers committed intents. Unknown provider outcomes are retained as uncertain and are not automatically repeated. Code is never auto-applied; Steps notes can be rewritten while user edits are protected. `_PROVIDER_DEFAULTS` contains provider data and reviewed model limits; unknown model IDs use a bounded fallback, not a model allowlist. `_call_openai_chat` and `_call_anthropic` implement wire-protocol differences. Adding a provider is data only; budget, privacy and orchestration policies must remain generic.
 

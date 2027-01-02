@@ -57,61 +57,6 @@ _REMOVED_FEATURE_PATTERNS = {
 }
 
 
-# Files that say "line profiling", never "Phase 1/2". A file joins this list in the commit that
-# rewrites it.
-_NO_PHASE_WORDING_DOCS = [
-	"README.md",
-	"SECURITY.md",
-	"docs/AI-FIXING.md",
-	"docs/AI-REFRESH.md",
-	"docs/REDIS-SCHEMA.md",
-	"docs/HMAC-ENVELOPE.md",
-	"docs/frappe-quality-review.md",
-	"docs/frappe-app-dev-idioms.md",
-	"optimus/renderer/README.md",
-	"optimus/tests_integration/README.md",
-	"docs/index.md",
-	"docs/getting-started.md",
-	"docs/using-optimus.md",
-	"docs/report.md",
-	"docs/findings.md",
-	"docs/line-profiling.md",
-	"docs/ai-setup.md",
-	"docs/configuration.md",
-	"docs/site-config.md",
-	"docs/operations.md",
-	"docs/troubleshooting.md",
-	"docs/architecture.md",
-]
-
-# Pages where each heading must get the same anchor on GitHub and on the docs site. A file joins
-# this list in the commit that rewrites or creates it.
-_SLUG_CHECKED_DOCS: list[str] = [
-	"docs/AI-FIXING.md",
-	"docs/AI-REFRESH.md",
-	"docs/HMAC-ENVELOPE.md",
-	"docs/REDIS-SCHEMA.md",
-	"docs/frappe-quality-review.md",
-	"docs/frappe-app-dev-idioms.md",
-	"SECURITY.md",
-	"optimus/renderer/README.md",
-	"optimus/tests_integration/README.md",
-	"README.md",
-	"docs/index.md",
-	"docs/getting-started.md",
-	"docs/using-optimus.md",
-	"docs/report.md",
-	"docs/findings.md",
-	"docs/line-profiling.md",
-	"docs/ai-setup.md",
-	"docs/configuration.md",
-	"docs/site-config.md",
-	"docs/operations.md",
-	"docs/troubleshooting.md",
-	"docs/architecture.md",
-]
-
-
 def _doc_paths():
 	docs = _APP / "docs"
 	paths = [_APP / "README.md", _APP / "CONTRIBUTING.md", _APP / "SECURITY.md", docs / "llms.txt"]
@@ -123,6 +68,10 @@ def _doc_paths():
 
 def _rel(path):
 	return path.relative_to(_APP).as_posix()
+
+
+# Every published Markdown page. A new page is checked with no edit here.
+_PUBLISHED_DOCS = [_rel(p) for p in _doc_paths() if p.suffix == ".md"]
 
 
 def _fields():
@@ -545,7 +494,7 @@ def _heading_problems(text):
 
 def test_doc_headings_get_one_anchor_on_github_and_on_the_site():
 	# A loop, not parametrize: an empty parameter set is a skip, and CI refuses an unlisted skip.
-	found = {d: _heading_problems((_APP / d).read_text()) for d in _SLUG_CHECKED_DOCS}
+	found = {d: _heading_problems((_APP / d).read_text()) for d in _PUBLISHED_DOCS}
 	assert not any(found.values()), found
 
 
@@ -843,14 +792,13 @@ def test_documented_hook_check_command_matches_the_registered_hook(document):
 	assert registered == "optimus.error_log_mask.mask_error_log", f"hooks.py now registers {registered}: correct {document}"
 
 
-@pytest.mark.parametrize("document", _NO_PHASE_WORDING_DOCS)
-def test_docs_have_no_phase_wording(document):
+@pytest.mark.parametrize("path", _doc_paths(), ids=_rel)
+def test_docs_have_no_phase_wording(path):
 	"""The docs say "line profiling", not "Phase 1/2" (the doctype name is the one exception)."""
-	for n, line in _prose_lines((_APP / document).read_text()):
-		hit = f"{document}:{n}: {line}"
-		assert not PHASE_RE.search(
-			line.replace(DOCTYPE_NAME, "")
-		), f"/{PHASE_RE.pattern}/ is not permitted; say 'line profiling': {hit}"
+	text = path.read_text()
+	lines = _prose_lines(text) if path.suffix == ".md" else enumerate(text.splitlines(), 1)
+	hits = [f"{_rel(path)}:{n}: {line}" for n, line in lines if PHASE_RE.search(line.replace(DOCTYPE_NAME, ""))]
+	assert not hits, f"/{PHASE_RE.pattern}/ is not permitted; say 'line profiling': {hits}"
 
 
 def test_the_changelog_has_an_entry_for_the_current_version():
