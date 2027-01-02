@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; base-uri 'none'; form-action 'none'">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Optimus Playground. A simulated tour. Optimus does not run on this page.</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../playground/floating_widget.css">
+<link rel="stylesheet" href="playground.css">
+<script src="playground.js" defer></script>
+</head>
+<body>
+<p class="banner">A simulated tour. Optimus does not run on this page. <a href="../">Back to the docs</a></p>
+<main class="tour">
+	<section class="panel" aria-label="Tour controls">
+		<h1>Optimus Playground</h1>
+		<div class="progress" aria-hidden="true"><span id="progress"></span></div>
+		<div aria-live="polite">
+			<p class="count" id="count"></p>
+			<p id="instruction"></p>
+		</div>
+		<div class="controls" id="controls" hidden>
+			<button type="button" id="back">Back</button>
+			<button type="button" id="next">Next</button>
+			<button type="button" id="restart">Restart</button>
+		</div>
+		<ul class="more" id="more" hidden>
+			<li><a href="../getting-started/">Install Optimus on your bench</a></li>
+			<li><a href="../">Read the documentation</a></li>
+		</ul>
+		<noscript><p>This tour needs JavaScript. <a href="../samples/sample-report.html">Open the sample report</a> or <a href="../">read the documentation</a>.</p></noscript>
+	</section>
+	<section class="stage" id="stage" aria-label="Tour screen">
+		<div class="side" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+		<div class="screen" id="screen"></div>
+		<div class="report" id="report" hidden>
+			<p class="callout" id="callout"></p>
+			<iframe id="sample" sandbox="allow-same-origin" title="Sample Optimus report"></iframe>
+			<p class="fallback">
+				<span id="failed" role="alert" hidden>The sample report did not load in this frame.</span>
+				<a href="../samples/sample-report.html">Open the sample report</a>
+			</p>
+		</div>
+	</section>
+</main>
+<footer>A simulated tour. Optimus does not run on this page.</footer>
+</body>
+</html>

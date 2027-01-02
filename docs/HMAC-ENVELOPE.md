@@ -1,16 +1,12 @@
-# `sign_blob` / `unsign_blob`: HMAC envelope versioning
+# `sign_blob` and `unsign_blob`: HMAC envelope versioning
 
-`optimus.session.sign_blob` / `unsign_blob` wrap every opaque payload
-(currently pickled pyinstrument trees, but the API is bytes-in,
-bytes-out) with a 32-byte HMAC-SHA256 signature so a Redis-poisoning
-attacker can't slip a malicious pickle in and trigger a deserialization
-RCE.
+`optimus.session.sign_blob` and `unsign_blob` protect opaque payloads with a 32-byte HMAC-SHA256 signature. At present the payloads are pickled pyinstrument trees, but the API takes bytes and returns bytes. `unsign_blob` rejects a changed payload, so analyze does not unpickle that payload.
 
-v0.12.14 added a 1-byte **scheme version** marker between the signature
-and the payload as the extension point for future signing-scheme bumps.
-This document is the design specification for future schemes, the
-compatibility matrix between them and the canary tests that lock the
-contract.
+The signature does not protect Redis. Frappe stores each cache value as a pickle, and `frappe.cache.get_value` unpickles it before `unsign_blob` runs. Thus an attacker who can write raw data to Redis can run code, with or without the signature. Keep Redis private.
+
+This protection needs an `encryption_key` in the site configuration. Without it, `sign_blob` returns the raw payload, and analyze accepts unsigned trees by default. The setting `optimus_allow_unsigned_pickles` also permits an unsigned read.
+
+v0.12.14 added a 1-byte **scheme version** marker between the signature and the payload. It is the extension point for future changes of the signing scheme. This document gives the design of future schemes, their compatibility matrix and the canary tests that lock the contract.
 
 ## Current shape (scheme v1, v0.12.14+)
 
@@ -19,9 +15,7 @@ contract.
 └────────────── 32 ──────────────────┘   └ 1 ┘   └── len(payload) ─┘
 ```
 
-The HMAC covers the 1-byte version marker AND the payload, so tampering
-with the marker is detected (turns into an HMAC mismatch → `unsign_blob`
-returns `None`).
+The HMAC covers the 1-byte version marker AND the payload. Thus a changed marker causes an HMAC mismatch, and `unsign_blob` returns `None`.
 
 ## Pre-v0.12.14 shape (scheme v0, legacy)
 
@@ -30,36 +24,28 @@ returns `None`).
 └────────── 32 ──────────────┘   └── len(payload) ─┘
 ```
 
-No version marker. The HMAC covers only the payload.
+This shape has no version marker. The HMAC covers only the payload.
 
 ## Backward-compat read path
 
-`unsign_blob` (v0.12.14+) does ONE HMAC verification step then
-disambiguates on the body's first byte:
+`unsign_blob` (v0.12.14+) does ONE HMAC check. Then it reads the first byte of the body:
 
-* HMAC verifies AND `body[0] == \x01` → v1 blob; strip marker, return
-  `body[1:]`.
-* HMAC verifies AND `body[0] != \x01` → v0 legacy blob; return `body`.
-* HMAC mismatch → return `None`.
+* The HMAC passes and `body[0] == \x01`: the blob is v1. The function removes the marker and returns `body[1:]`.
+* The HMAC passes and `body[0] != \x01`: the blob is a v0 legacy blob. The function returns `body`.
+* The HMAC does not match: the function returns `None`.
 
-The single HMAC step handles both shapes correctly because for v1 the
-HMAC was computed over `\x01 + payload` AND that's exactly what the
-body is; for v0 the HMAC was computed over the payload AND the body
-IS the payload.
+The function also returns `None` for input that is not bytes or is shorter than 32 bytes.
+
+One HMAC step is sufficient for both shapes. For v1, the HMAC covers `\x01 + payload`, and that is the full body. For v0, the HMAC covers the payload, and the body is the payload.
 
 ### Why `\x01` for the marker
 
-Pickle (the only producer of payloads for `sign_blob` today) never uses
-`\x01` as a leading opcode:
+At present pickle is the only producer of `sign_blob` payloads. Pickle never uses `\x01` as a first opcode:
 
 * Pickle protocols 2-5 start with `\x80` (PROTO opcode).
-* Pickle protocol 0 starts with printable ASCII opcodes (`(`, `c`,
-  `[`, etc.).
+* Pickle protocol 0 starts with printable ASCII opcodes (`(`, `c`, `[`, etc.).
 
-So a legacy pre-v0.12.14 pickle payload's first byte can never
-accidentally trigger the v1 strip branch in `unsign_blob`. Future
-producers (msgpack, JSON, raw binary) need to avoid `\x01` as a leading
-byte see the producer compatibility table below.
+Thus a legacy pickle payload from before v0.12.14 cannot start the v1 strip branch in `unsign_blob` by accident. Future producers (msgpack, JSON, raw binary) must not use `\x01` as a first byte. See the producer compatibility table below.
 
 ### Producer compatibility table
 
@@ -73,32 +59,28 @@ byte see the producer compatibility table below.
 | JSON (top-level list) | `[` (`\x5b`) | Yes |
 | Raw bytes | arbitrary | NO if `\x01` is allowed |
 
-If a new producer needs leading `\x01` capability, it MUST be wrapped
-in v1 (or later) and never run through the v0 legacy code path. Today
-that's just pickle, which never collides.
+If a new producer needs a first byte of `\x01`, it MUST be wrapped in v1 (or later). Never send it through the v0 legacy path. At present only pickle produces payloads, and it never collides.
 
 ## Future schemes (extension points)
 
 ### Scheme v2: HMAC-SHA512 (hypothetical)
 
-**When to bump**: a credible cryptanalytic finding against SHA-256 in
-the HMAC-style construction, OR a customer regulatory requirement
-(FIPS 140-3 compliance, post-quantum readiness).
+**When to bump**: increase the scheme version if one of these occurs:
+
+* A credible cryptanalysis result against SHA-256 in the HMAC-style construction.
+* A regulatory requirement of a customer (FIPS 140-3 compliance, post-quantum readiness).
 
 ```
 [64-byte HMAC-SHA512(\x02 + payload)] + [\x02] + [payload bytes]
 └────────────── 64 ──────────────────┘   └ 1 ┘   └── len(payload) ─┘
 ```
 
-**Sig length changes from 32 → 64.** This breaks the prefix-length
-assumption in `unsign_blob`. Mitigation: read the FIRST BYTE after the
-LEGACY 32-byte prefix; if it's `\x01` (v1) or absent-looking (v0), use
-the 32-byte verify. If the first byte is `\x02`, peek the FIRST BYTE
-after a 64-byte prefix and verify against SHA-512. Both verifies are
-fast (sub-microsecond); the two-attempt design preserves backward
-compat with both v0 and v1 blobs.
+**The signature length changes from 32 to 64 bytes.** This breaks the prefix-length assumption in `unsign_blob`. The sketch below solves this with two checks.
+
+First, it checks the 32-byte SHA-256 signature. It accepts a body that starts with `\x01` (v1) or that has no scheme marker (v0). If that check does not give a result, it checks the 64-byte SHA-512 signature for a `\x02` body. Both checks are fast, and v0 and v1 blobs stay compatible.
 
 **Implementation sketch**:
+
 ```python
 _HMAC_SCHEME_V1 = 0x01
 _HMAC_SCHEME_V2 = 0x02
@@ -124,81 +106,56 @@ def unsign_blob(signed):
     return None
 ```
 
-The `not in (_HMAC_SCHEME_V2,)` guard in the v0 branch prevents an
-attacker from crafting a v0-shaped blob whose body happens to start
-with `\x02` and trick the reader into accepting an unsigned `\x02 +
-malicious_payload` as a v0 blob. (The v0 branch's HMAC over `body` ≠
-the v0 HMAC over an attacker-crafted v0 payload, but defence-in-depth
-matters.)
+The `not in (_HMAC_SCHEME_V2,)` guard in the v0 branch stops an attacker who makes a v0-shaped blob with a body that starts with `\x02`. Without the guard, the reader could accept an unsigned `\x02 + malicious_payload` as a v0 blob. The HMAC check over `body` already rejects a forged blob, but the guard adds defence in depth.
 
 ### Scheme v3: AES-SIV authenticated encryption (hypothetical)
 
-**When to bump**: when the operator wants to encrypt the payload at
-rest in Redis (not just authenticate it). AES-SIV is the
-deterministic-encryption variant that doesn't require a nonce, fitting
-the "stash this blob, retrieve later, possibly multiple times" pattern.
+**When to bump**: the operator wants to encrypt the payload at rest in Redis, not only to authenticate it. AES-SIV is the deterministic-encryption variant that needs no nonce. It fits the pattern "stash this blob, retrieve later, possibly multiple times".
 
 ```
 [32-byte AES-SIV tag] + [\x03] + [AES-SIV-encrypted(payload)]
 └────────── 32 ─────┘   └ 1 ┘   └── len(payload) ─┘
 ```
 
-Same envelope shape as v1 (32-byte prefix + marker + body), but the
-body is opaque-encrypted and the prefix is the SIV tag rather than an
-HMAC. The reader's verify step is the SIV `decrypt-and-verify` API
-which returns `None`/raises on tag mismatch. Same backward-compat
-strategy: try v1 first, then v3 (the marker bytes differ).
+The envelope has the same shape as v1 (32-byte prefix, marker, body). But the body is encrypted, and the prefix is the SIV tag, not an HMAC. The reader uses the SIV `decrypt-and-verify` API, which returns `None` or raises an error if the tag does not match. Backward compatibility uses the same method: try v1 first, then v3. The marker bytes differ.
 
 ### Scheme v4+: key rotation
 
-For key rotation (e.g., the operator rotates `encryption_key` and wants
-to migrate without re-signing everything inline), the marker can carry
-a key-id bit:
+In a key rotation, the operator changes `encryption_key` and does not want to sign all blobs again at once. The marker can then hold a key-id bit:
 
 ```
 [v_marker = 0x04..0x07] [4-bit key_id]
 ```
 
-Reader inspects the marker's low bits to pick which secret to verify
-with. This is the operator-driven extension and requires explicit
-support in `_hmac_secret` (return per-key-id secret) out of scope
-for the v0.12.14 baseline.
+The reader examines the low bits of the marker to select the secret. The operator drives this extension. It needs support in `_hmac_secret` (one secret for each key id). It is out of scope for the v0.12.14 baseline.
 
 ## Canary tests
 
-`optimus/tests/test_hmac_envelope_versioning.py` (v0.12.14):
+`optimus/tests/test_hmac_envelope_versioning.py` (v0.12.14) has these test classes:
 
-* `TestSignUnsignRoundTrip` (2 tests) v1 round-trip happy path,
-  empty payload.
-* `TestLegacyShapeBackwardCompat` (1 test, 2 cases) pre-v0.12.14 v0
-  blobs still verify. One case uses a plain payload. The other case
-  uses a payload whose first byte is a pickle opcode (`\x80`), so
-  the legacy pickle-first-byte shape stays pinned.
-* `TestNewShapeByteLayout` (1 test) locks the byte layout
-  (`32 + 1 + len(payload)`).
-* `TestTamperingDetection` (3 tests) tampered sig / version-byte /
-  payload all return None.
-* `TestEdgeCases` (4 tests) too-short, non-bytes, sign rejects
-  non-bytes, no-secret pass-through.
+* `TestSignUnsignRoundTrip` (2 tests): the v1 round trip and the empty payload.
+* `TestLegacyShapeBackwardCompat` (1 test, 2 cases): v0 blobs from before v0.12.14 still verify. One case uses a plain payload. The other case uses a payload whose first byte is a pickle opcode (`\x80`). Thus the legacy pickle-first-byte shape stays pinned.
+* `TestNewShapeByteLayout` (1 test): it locks the byte layout (`32 + 1 + len(payload)`).
+* `TestTamperingDetection` (3 tests): a changed signature, version byte or payload returns `None`.
+* `TestEdgeCases` (4 tests): input that is too short, input that is not bytes, `sign_blob` rejection of non-bytes, and the pass-through without a secret.
 
-A future scheme v2 PR would add `TestSchemeV2RoundTrip` +
-`TestV0V1V2Coexistence` + `TestV1ReaderRejectsV2Blob` (the v1 reader
-must NOT verify a v2 blob's SHA-256 of `body64`: it would fail
-trivially because the lengths differ). The file has 11 tests, which
-collect as 12 cases. The existing tests stay
-green throughout (v0/v1 compat is forever).
+The file has 11 tests, which collect as 12 cases.
+
+A future scheme v2 change adds `TestSchemeV2RoundTrip` + `TestV0V1V2Coexistence` + `TestV1ReaderRejectsV2Blob`. The v1 reader must NOT verify the SHA-256 of `body64` in a v2 blob. That check fails anyway, because the lengths differ. The current tests stay green, because v0 and v1 compatibility is permanent.
 
 ## Operator notes
 
-### Detecting which scheme is in use
+### Find which scheme a blob uses
 
-The blob shape on disk tells you:
+The shape of a blob in Redis shows the scheme:
 
 ```python
-import optimus.session as s
+from optimus import redis_keys
 
-raw = frappe.cache.hget(s._jobs_key(uuid), job_id)  # or any signed blob
-if len(raw) < 33:
+raw = frappe.cache.get_value(redis_keys.tree(recording_uuid))
+if raw is None:
+    scheme = "none"  # not stored, or expired
+elif len(raw) < 33:
     scheme = "v0"  # or corrupt
 elif raw[32] == 0x01:
     scheme = "v1"
@@ -208,45 +165,30 @@ else:
     scheme = "v0 (legacy)"
 ```
 
-### Forcing a re-sign
+The only signed blobs are in `profiler:tree:<recording_uuid>`. A blob that Optimus wrote without an `encryption_key` has no signature, so this method does not apply to it.
 
-There's no inline migration; the v0 → v1 transition happens
-opportunistically as workers write new blobs after the upgrade. Old
-blobs stay valid for read forever (the v0 branch in `unsign_blob` is
-permanent compatibility). If an operator wants to force a re-sign
-for compliance reasons, they can:
+### Force a new signature
+
+There is no inline migration. The change from v0 to v1 happens when workers write new blobs after the upgrade. `unsign_blob` reads old blobs with no time limit, because the v0 branch is permanent compatibility. Tree blobs in Redis expire after 6 hours.
+
+If an operator must sign the blobs again for compliance, do these steps:
 
 1. Read every signed blob.
-2. `unsign_blob` to get the payload.
-3. `sign_blob` to get the new-scheme blob.
-4. Write back.
+2. Call `unsign_blob` to get the payload.
+3. Call `sign_blob` to make a blob with the new scheme.
+4. Write the blob back.
 
-The janitor's daily cron could do this automatically (one-time pass
-after a scheme bump) but isn't wired up for v1. A future scheme v2
-PR should ship the janitor wiring alongside the scheme code.
+The daily janitor cron could do this automatically as one pass after a scheme change, but v1 does not include it. A future scheme v2 change must add the janitor part with the scheme code.
 
 ## Out of scope
 
-* **Nonce-based authenticated encryption** (AES-GCM, ChaCha20-Poly1305)
-  the deterministic-retrieval pattern of these blobs doesn't fit a
-  nonce-per-blob design without extra state (a per-key counter, a
-  per-payload random nonce written alongside, etc.). AES-SIV (scheme
-  v3) is the natural fit.
-* **Per-payload-shape versioning**: that's the v0.12.0 `wrap_value`
-  envelope's job (see `docs/REDIS-SCHEMA.md`). The HMAC scheme version
-  is about the SIGNING scheme; the payload version is about the
-  PAYLOAD shape. Both can evolve independently.
-* **Asymmetric signatures** (Ed25519, etc.) the cross-process
-  shared-secret model fits HMAC's symmetric design; introducing
-  asymmetric keys would mean two separate workflows (signing-key
-  process, verifying-key process), which is overkill for the
-  intra-bench trust model.
+* **Nonce-based authenticated encryption** (AES-GCM, ChaCha20-Poly1305): the reads of these blobs are deterministic. A nonce for each blob needs more state (a per-key counter, a random nonce for each payload written beside it, etc.). AES-SIV (scheme v3) is the natural fit.
+* **Per-payload-shape versioning**: the v0.12.0 `wrap_value` envelope does this (see `docs/REDIS-SCHEMA.md`). The HMAC scheme version is about the SIGNING scheme. The payload version is about the PAYLOAD shape. Both can change independently. The tree blob does not use `wrap_value` at present.
+* **Asymmetric signatures** (Ed25519, etc.): the shared secret between processes fits the symmetric design of HMAC. Asymmetric keys would need two separate workflows (a signing-key process and a verifying-key process). That is too much for the trust model inside one bench.
 
 ## See also
 
 * `optimus/session.py:sign_blob` / `unsign_blob`: the implementation.
-* `optimus/tests/test_hmac_envelope_versioning.py`: the canary
-  test suite.
-* `docs/REDIS-SCHEMA.md`: the value-shape envelope (different
-  concern; lives one layer up).
-* CHANGELOG.md v0.12.14 the rollout entry.
+* `optimus/tests/test_hmac_envelope_versioning.py`: the canary test suite.
+* `docs/REDIS-SCHEMA.md`: the value-shape envelope (a different concern, one layer up).
+* CHANGELOG.md v0.12.14: the release entry.

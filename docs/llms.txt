@@ -1,0 +1,72 @@
+# Optimus
+
+> Optimus is a flow-aware performance profiler for Frappe and ERPNext. A user records a request flow from a widget on the Desk. Optimus collects SQL, Python call trees, server resources and browser timings for that flow. An analyze pipeline makes findings from the data, and the renderer writes one HTML report.
+
+## Architecture
+
+- [Architecture](https://aerele.github.io/optimus/architecture/): the flow is capture, then analyze, then render.
+- [Getting started](https://aerele.github.io/optimus/getting-started/): prerequisites, installation and the first report.
+
+## Hooks
+
+`optimus/hooks.py` registers the request hooks, the background job hooks, the scheduler events, the File permission check and the document events. An app adds its own analyzers through the `optimus_analyzers` hook.
+
+- [hooks.py](https://github.com/aerele/optimus/blob/main/optimus/hooks.py): the registered hooks.
+- [Architecture](https://aerele.github.io/optimus/architecture/): how the hooks connect to capture and analyze, and custom analyzers.
+
+## Analyzers
+
+Each analyzer is a pure function, `analyze(recordings, context)`, that returns an `AnalyzerResult`.
+
+- [Findings](https://aerele.github.io/optimus/findings/): the analyzers and the findings that they make.
+
+## Tests
+
+The unit tests do not need a Frappe site. The integration tests need a disposable Frappe v15 or v16 bench and site.
+
+- Lint: `ruff check optimus`
+- Unit tests: `python -m pytest optimus/tests/`
+- One test: `python -m pytest optimus/tests/test_ai_fix.py::TestOpenAiCall::test_extracts_choice_content`
+- Integration tests: `bench --site <site> run-tests --app optimus`
+- [CONTRIBUTING](https://github.com/aerele/optimus/blob/main/CONTRIBUTING.md): the test gate and the contribution rules.
+
+## Docs
+
+- [Home](https://aerele.github.io/optimus/): the overview of the docs site.
+- [Playground](https://aerele.github.io/optimus/playground/): a simulated tour of Optimus with sample data.
+- [Sample report](https://aerele.github.io/optimus/samples/sample-report.html): one HTML report that Optimus wrote for synthetic data.
+
+### Use
+
+- [Getting started](https://aerele.github.io/optimus/getting-started/): installation and the first report.
+- [Using Optimus](https://aerele.github.io/optimus/using-optimus/): the widget, sessions and statuses.
+- [Report](https://aerele.github.io/optimus/report/): report contents, redaction and how to share a report.
+- [Findings](https://aerele.github.io/optimus/findings/): finding types.
+- [Line profiling](https://aerele.github.io/optimus/line-profiling/): time for each line of the functions that you select.
+- [AI setup](https://aerele.github.io/optimus/ai-setup/): the optional AI fix suggestions.
+
+### Configure
+
+- [Configuration](https://aerele.github.io/optimus/configuration/): the Optimus Settings reference.
+- [Site config](https://aerele.github.io/optimus/site-config/): the `site_config.json` keys.
+- [Operations](https://aerele.github.io/optimus/operations/): production safety, limits and retention.
+- [Troubleshooting](https://aerele.github.io/optimus/troubleshooting/): symptoms, causes and fixes.
+
+### Reference
+
+- [Architecture](https://aerele.github.io/optimus/architecture/): the internal design.
+- [AI fix suggestions](https://aerele.github.io/optimus/AI-FIXING/): how the AI fix suggestions work, and their errors.
+- [AI refresh engine](https://aerele.github.io/optimus/AI-REFRESH/): the queue, the states, and failure and recovery.
+- [Redis schema](https://aerele.github.io/optimus/REDIS-SCHEMA/): the Redis keys that Optimus writes.
+- [HMAC envelope](https://aerele.github.io/optimus/HMAC-ENVELOPE/): the signature of the call tree in Redis.
+- [Frappe code review checklist](https://aerele.github.io/optimus/frappe-quality-review/): review rules for Frappe code.
+- [Frappe data-layer idioms](https://aerele.github.io/optimus/frappe-app-dev-idioms/): data access patterns for Frappe code.
+
+### Project
+
+- [README](https://github.com/aerele/optimus/blob/main/README.md): the project overview.
+- [CONTRIBUTING](https://github.com/aerele/optimus/blob/main/CONTRIBUTING.md): development and tests.
+- [SECURITY](https://github.com/aerele/optimus/blob/main/SECURITY.md): the security policy and known limitations.
+- [CLAUDE.md](https://github.com/aerele/optimus/blob/main/CLAUDE.md): the guide for coding agents.
+- [Screenshot notes](https://aerele.github.io/optimus/assets/): how maintainers make the images of the docs.
+- [Sample report notes](https://aerele.github.io/optimus/samples/): how maintainers make the sample report.

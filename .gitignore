@@ -44,3 +44,7 @@ node_modules/
 sites/
 .coverage
 coverage.xml
+
+# Docs site (scripts/build_docs.sh)
+/site/
+docs/playground/floating_widget.css

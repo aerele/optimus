@@ -1,0 +1,16 @@
+{#-
+  Replaces partials/source.html of mkdocs-material 9.8.3 (docs/requirements.txt).
+  The theme script reads data-md-component="source" and then asks api.github.com for the latest
+  release and the repository facts. The repository has no release, so each page got a 404.
+  This copy is the same static link without that attribute.
+  After a theme upgrade, compare this file with the partial of the new version.
+-#}
+<a href="{{ config.repo_url }}" title="{{ lang.t('source') }}" class="md-source">
+  <div class="md-source__icon md-icon">
+    {% set icon = config.theme.icon.repo or "fontawesome/brands/git-alt" %}
+    {% include ".icons/" ~ icon ~ ".svg" %}
+  </div>
+  <div class="md-source__repository">
+    {{ config.repo_name }}
+  </div>
+</a>

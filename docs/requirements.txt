@@ -1,0 +1,7 @@
+# Exact pins for the docs site (scripts/build_docs.sh and the docs workflow).
+# Needs Python 3.11.5 or newer (pymdown-extensions).
+mkdocs==1.6.1
+mkdocs-material==9.8.3
+pymdown-extensions==14.0
+# test_docs_truth.py holds a copy of toc.slugify from this version of Python-Markdown.
+markdown==3.11.5
