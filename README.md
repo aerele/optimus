@@ -69,8 +69,9 @@ Optimus masks these values before it stores the data:
 - Sensitive SQL columns: the value becomes `'<REDACTED>'`.
 - Values in SQL that have the shape of a stored secret.
 - Secret URL parameters in browser request URLs and page URLs.
+- Literal values in PostgreSQL query plans: Optimus keeps only the structural fields of each plan.
 
-When Optimus renders the report, it masks the form data, headers, SQL and frontend URLs again.
+When Optimus renders the report, it masks the form data, headers, SQL and frontend URLs again. It also keeps only the structural fields of each PostgreSQL query plan.
 
 Other data stays in the report. This includes all other SQL literals, stack traces, source lines, file paths and request paths. It also includes the user name, your notes and AI suggestions.
 

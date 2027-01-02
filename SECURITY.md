@@ -625,6 +625,18 @@ hooks of the apps installed on the site.
 - Optimus removes SQL literals, SQL comments and Steps names before provider dispatch,
   unless the site enables raw-value consent. Capture-time redaction stays best effort. A
   shared session can disclose its captured business data.
+- On PostgreSQL, a stored finding can hold literal values of the query in its plan, for
+  example a finding that a version before v0.12.199 saved. A new report, the JSON export and
+  the AI request keep only the structural fields of the plan. The database still holds the
+  values. Each user who can read the session can see them in the form and through REST. This
+  includes a user with a document share.
+- **Regenerate Reports** makes a new report file without these values in the query plans. It
+  does not remove the old report files and PDF files. They stay attached to the session, with
+  their plan literals.
+- To remove these values and files, delete the session, or let Session Retention delete it.
+  Session Retention deletes permanently. A delete by a person, in the Desk or through REST,
+  keeps a copy of the session in **Deleted Document**. The copy holds the plan literals, and
+  the System Manager role can read and export it. Delete that copy too.
 - A write share also permits Refresh AI suggestions, Regenerate Reports, Retry Analyze and
   line profiling. Normal document edits are limited to title and notes. Only the internal
   writers of Optimus handle session creation, identities, status, generated attachments,
@@ -892,10 +904,17 @@ stored summaries before safe HTML rendering.
 
 Retention commits each parent independently. A failed deletion rolls back its rows and
 after-commit Redis callbacks, then logs a fixed diagnostic. Retention then continues with
-the siblings. Frappe deletes physical files before the SQL commit. So a late File or commit
-failure can restore a File row after its bytes are gone.
+the siblings.
 
-Loaders report missing artifacts in a controlled way, and the next sweep removes the
+The Frappe version sets the time of the physical file delete:
+
+- On v15.130.0, and on v16 before v16.55.0, Frappe deletes the file before the SQL commit. So
+  a late File or commit failure can restore a File row after its bytes are gone.
+- On v16.55.0 and later, Frappe deletes the file after the SQL commit. A rollback keeps the
+  File row and the bytes. If the file delete fails after the commit, the file can stay on disk
+  without a File row.
+
+Loaders report missing artifacts in a controlled way. The next sweep tries again to delete a
 restored parent. Superseded generated reports stay attached until normal retention.
 
 Pre-release sites that allowed generic Session creation should review historical Sessions

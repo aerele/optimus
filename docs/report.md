@@ -44,6 +44,8 @@ A key is sensitive when its name contains one of the built-in words. The words i
 
 If Optimus cannot redact a query, it does not store the raw query. It masks the whole statement or omits it.
 
+A PostgreSQL query plan prints literal values of the query in expression fields, for example `Filter` and `Index Cond`. When analyze runs `EXPLAIN` on PostgreSQL, Optimus keeps only the structural fields of each table scan, for example the node type and the index name.
+
 ## Redaction at render
 
 The renderer applies redaction again to the captured data:
@@ -51,8 +53,17 @@ The renderer applies redaction again to the captured data:
 - Request form data and headers.
 - The SQL of the action queries, of the slowest queries and of the findings.
 - The URLs in the **Frontend** section.
+- The PostgreSQL query plans of the findings.
 
 It also removes the queries that Optimus itself runs.
+
+A stored finding can still hold plan literals in the database, for example one that a version before v0.12.199 saved. Each user who can read the **Optimus Session** can see them in the form and through REST. This includes a user with a document share.
+
+**Regenerate Reports** makes a new report file without these values in the query plans. It does not remove the old report files and PDF files. They stay attached to the session, with their plan literals.
+
+To remove the values and the old files, delete the session, or let [Session Retention](configuration.md#general) delete it. Session Retention deletes permanently. A delete by a person, in the Desk or through REST, keeps a copy of the session in **Deleted Document**. That copy holds the plan literals. Delete that copy too.
+
+To delete a session, you need the System Manager role. Optimus does not let you delete one report file or PDF file from the form sidebar, unless you are Administrator.
 
 ## What stays in the file
 
@@ -109,4 +120,8 @@ frappe.call({
 
 4. Open the printed URL.
 
-The first call makes the PDF with `wkhtmltopdf` and stores it in the **Report (PDF)** field. Later calls use the stored file. A new render of the report or **Retry Analyze** removes the stored PDF. The PDF shows all collapsed sections open. The API accepts 20 calls each minute for each user.
+The first call makes the PDF with `wkhtmltopdf` and stores it in the **Report (PDF)** field. Later calls use the stored file.
+
+A new render of the report clears the **Report (PDF)** field, so the next call makes a new PDF. The old PDF file stays attached to the session. **Retry Analyze** deletes the PDF file that the field links to.
+
+The PDF shows all collapsed sections open. The API accepts 20 calls each minute for each user.

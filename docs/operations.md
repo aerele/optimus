@@ -173,7 +173,7 @@ After `bench migrate`, check these items in order.
 An uninstall does not remove all profiling data. Do these steps in order.
 
 1. Delete the **Optimus Session** records. A delete of a session also deletes its report files and its recordings snapshot.
-2. A delete in the Desk keeps a copy of each record in **Deleted Document**. If the data is sensitive, delete these copies too.
+2. A delete in the Desk or through REST keeps a copy of each record in **Deleted Document**. If the data is sensitive, delete these copies too.
 3. Run `bench --site <site> uninstall-app optimus`. Bench first makes a database backup, and this backup holds the profiling data.
 4. If no other site uses the app, run `bench remove-app optimus`.
 5. Run `bench restart`.
