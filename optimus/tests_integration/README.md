@@ -1,31 +1,31 @@
 # `optimus.tests_integration`: real-bench integration tests
 
-A sibling to `optimus/tests/`. The unit suite (`optimus/tests/`) runs in
-~6 seconds against a Frappe stub and ships with the pure-pytest CI
-workflow. This directory holds tests that need a **live Frappe bench**
-real MariaDB, real Redis, real RQ workers and runs in CI via
-`.github/workflows/integration.yml` against a bench provisioned by
-`.github/helper/install.sh`.
+This directory is a sibling of `optimus/tests/`. The unit suite
+(`optimus/tests/`) runs against a Frappe stub in the pure-pytest CI workflow.
+This directory holds the tests that need a **live Frappe bench** with a real
+MariaDB, a real Redis and real RQ workers. In CI,
+`.github/workflows/integration.yml` runs them against a bench that
+`.github/helper/install.sh` makes. It runs them on Frappe 15, 15.83.0 and 16.
 
 ## Why a separate directory
 
-The unit suite's `conftest.py` installs a Frappe **stub** at collection
-time so `from optimus import …` works without a bench. Integration
-tests need the **real** Frappe; running them under the stub would
-explode. Keeping the two suites in sibling directories means:
+The `conftest.py` of the unit suite installs a Frappe **stub** at collection
+time, so that `from optimus import …` works without a bench. Integration tests
+need the **real** Frappe. Under the stub, they would fail. Two sibling
+directories keep the two suites apart:
 
-* `pytest optimus/tests/` collects ONLY unit tests (the integration
-  directory is never traversed by the unit workflow).
+* `pytest optimus/tests/` collects ONLY unit tests. The unit workflow never
+  goes into the integration directory.
 * `bench --site test_site run-tests --app optimus --module
-  optimus.tests_integration.<name>` collects ONLY integration tests
-  (Frappe's test runner already skips `tests/` because it expects each
-  test class to subclass `frappe.tests.utils.FrappeTestCase`).
+  optimus.tests_integration.<name>` loads ONLY the integration module that you
+  name.
 
 ## Running locally
 
-You need a Frappe bench with optimus installed. The CI helper script
-provisions one from scratch; a local developer with an existing bench
-can run directly:
+You need a Frappe bench with optimus installed. Use a disposable site, because
+some tests delete `Optimus Session` rows. The site needs `allow_tests` in its
+configuration. The CI helper script makes a new bench. On a bench that you have,
+run the commands directly:
 
 ```
 cd ~/frappe-bench
@@ -38,53 +38,68 @@ bench --site optimus.local run-tests \
     --module optimus.tests_integration.test_recording_lifecycle_e2e
 ```
 
-Both modules complete in well under a minute on a warm bench.
+Each of these two modules completes in well under a minute on a warm bench.
 
-To run BOTH modules in one go:
+To run all the modules in one command:
 
 ```
 bench --site optimus.local run-tests --app optimus
 ```
 
-(That picks up every `FrappeTestCase` subclass under
-`optimus/tests_integration/`. The pure-pytest unit suite in
-`optimus/tests/` is NOT a `FrappeTestCase` subclass, so it's not
-picked up here.)
+This command runs every `FrappeTestCase` subclass under
+`optimus/tests_integration/`. With no `--module`, Frappe imports every
+`test_*.py` file in the app, and this includes `optimus/tests/`. It runs only
+`unittest.TestCase` subclasses, such as `frappe.tests.utils.FrappeTestCase`. The
+unit tests are plain pytest tests, so they do not run here.
+
+But their imports must work. Therefore, first install the test dependencies into
+the bench environment, as `.github/helper/install.sh` does. CI does not use this
+command. It runs one `--module` command for each module.
 
 ## Fixtures (`conftest.py`)
 
-* **`test_site`**: yields `frappe.local.site` (the site the runner
-  connected to). Tests rarely need it explicitly but it's useful for
-  shelling out to `bench --site {test_site} …`.
-* **`cleanup_session`**: autouse. After every test, hard-deletes any
-  `Optimus Session` rows for the current user + clears the user's
-  Redis active-session pointer. `FrappeTestCase` already rolls back
-  per-test, but the analyze pipeline writes through a background-worker
-  connection that escapes the rollback in production flows same for
-  Redis state. The cleanup is defence-in-depth.
-* **`seeded_session`**: convenience wrapper. Calls `api.start`, yields
-  the `session_uuid`, then on teardown calls `api.stop` + waits up to
-  60 s for the session to land on a terminal state (`Ready` /
-  `Failed`).
+`conftest.py` defines three pytest fixtures. `bench run-tests` uses the
+`unittest` runner, so it does **not** apply them, and no current test module uses
+them. Thus, a test must clean up its own data. `FrappeTestCase` rolls back only
+at the end of each test class, and it does not undo committed rows.
+
+* **`test_site`**: gives `frappe.local.site` (the site that the runner
+  connected to). Tests rarely need it, but it is useful for a shell call such as
+  `bench --site {test_site} …`.
+* **`cleanup_session`**: autouse. In a pytest run, after every test, it
+  hard-deletes the `Optimus Session` rows of the current user. It also clears the
+  Redis active-session pointer of that user.
+
+    This cleanup is an extra defence. `FrappeTestCase` rolls back only at the end
+    of each test class, so DB rows can go from one test to the next. The analyze
+    pipeline also writes through a background-worker connection that escapes the
+    rollback. Redis has the same problem.
+
+* **`seeded_session`**: a helper. It calls `api.start` and gives the
+  `session_uuid`. At teardown, it calls `api.stop` and waits up to 60 s for the
+  session to reach a terminal state (`Ready` / `Failed`).
 
 ## The "no flakiness" rule
 
-A flaky integration test gets **quarantined**, not retried.
+A flaky integration test goes into **quarantine**. CI does not retry it.
 
-If a test fails intermittently in CI:
+If a test fails from time to time in CI:
 
-1. Within 24 hours, add `@pytest.mark.skip(reason="quarantined: see #N")`
-   on the test method.
-2. File a GitHub issue with the CI logs (uploaded as the
-   `integration-logs` artifact on failure).
-3. The next PR that comes through fixes the root cause OR removes the
-   test if the underlying behaviour can't be made deterministic.
+1. Within 24 hours, add `@unittest.skip("quarantined: see #N")` on the test
+   method. A pytest mark has no effect under `bench run-tests`.
+2. If that test is the only test in its module, also remove the module from
+   `INTEGRATION_MODULES`. `scripts/check_integration_log.py` fails a module in
+   which all the tests are skipped.
+3. File a GitHub issue with the CI logs. On failure, CI uploads them as the
+   `integration-logs-<frappe>` artifact.
+4. The next PR that comes through fixes the root cause. If the behaviour cannot
+   be made deterministic, that PR removes the test.
 
-Retry-on-failure is OFF. We want flakiness to surface, not get masked.
+Retry-on-failure is OFF. We want flakiness to show. We do not want to hide it.
 
 ## Adding a new integration test
 
-The harness pattern from the existing two tests:
+Use the harness pattern of the current tests:
 
 ```python
 # optimus/tests_integration/test_<feature>.py
@@ -103,37 +118,56 @@ class TestMyFeature(FrappeTestCase):
         ...
 ```
 
-Add the new module to `.github/workflows/integration.yml`'s "Run the
-integration suite" step (one `bench run-tests --module …` line per
-file). Each module gets its own log artifact on failure.
+Add the new module to the `INTEGRATION_MODULES` list in the "Run the integration
+suite" step of `.github/workflows/integration.yml`. Write one line for each
+file. CI runs one `bench run-tests --module …` command for each line, and each
+module writes its own log file.
 
 ## Extraction roadmap
 
-The architecture review identified seven high-ROI integration scenarios
-beyond what this directory ships today. Each is a separate follow-up PR
-using the harness above:
+The architecture review found seven high-ROI integration scenarios. Five are
+done and two are deferred. Each one is a separate follow-up PR that uses the
+harness above:
 
 | Test | What it adds | Catches |
 |---|---|---|
-| ✓ `test_atomic_lua_merge_concurrent.py` (done in v0.12.1) | real-Redis + real-Lua concurrent test exercising the v0.7.x trilogy's invariants (recording+status race, distinct job_ids, setdefault first-writer-wins, fallback path) | Field loss under worker contention |
-| ✓ `test_regenerate_reports_idempotent.py` (done in v0.12.4) | calls `api.regenerate_reports` twice and byte-diffs the two HTML outputs (patches `renderer._now_iso` for determinism), confirms attachment lands on `raw_report_file`, confirms session-field changes produce different HTML, confirms Failed-status sessions still re-render | Re-render path is byte-stable across consecutive calls; silent caching / non-determinism would break upgrade roll-forward |
-| ✓ `test_phase2_tool_orphan_recovery.py` (done in v0.12.5) | leaks `sys.monitoring` tool 2 as `line_profiler`, calls `optimus._startup_probe_tool2()`, asserts the leak is reclaimed (tool freed + events cleared); also asserts the probe respects non-line_profiler ownership boundaries and is a no-op when tool 2 is free | The v0.7.x `fbf3179` fix holds across real worker bounces without it, a worker line-traces every subsequent request → CPU peg + frozen UI |
-| ✓ `test_safe_report_self_contained_on_real_bench.py` (done in v0.12.6) | renders a session via `api.regenerate_reports`, reads the on-disk attached HTML, asserts no remote-fetch URLs (`src=https?:` / `<link href=https?:` / `@import` / `url(http`), no `<script>` tags (inline or external), no bench-local asset references (`/assets/`, `/files/`, `/api/method/`) | Self-containment canary holds when assets come through real Frappe file_manager paths load-bearing dev-shop interchange guarantee |
-| ✓ `test_janitor_sweeps_actually_delete.py` (done in v0.12.7) | seeds Optimus Sessions with controlled `started_at` + status, runs `janitor.sweep_old_sessions`, asserts: 100-day Ready session deleted, 30-day Ready session kept, 100-day Analyzing session kept (terminal-state-only contract), attached File rows cascade-deleted alongside parent session | Daily retention cron actually deletes (not just marks); attached file rows don't orphan; active sessions untouched regardless of age |
-| `test_file_permission_hook.py` (deferred, PR-0b) | real-bench `has_controller_permissions` check on a File: a public non-Optimus File for Guest/a stranger, an Optimus Session report file for System Manager, for the recording user, and for a stranger, plus a read-sharee (DocShare, not a role) denied the `recordings_file` snapshot, asserting the PR-0b fix (`optimus.permissions.file_has_permission` deferring with `_no_objection()`, which is `True` on Frappe 16 and `None` on Frappe 15, and `recordings_file` joining `_GATED_FIELDS`) holds against Frappe's actual hook-merging and installed-app order; on a Frappe 15 bench additionally that another user's private File stays denied and an own/shared/public File is allowed; not just the copied-loop unit tests in `optimus/tests/test_permissions_file_hook.py` | A future Frappe core change to `has_controller_permissions`'s loop semantics (on either version), or a change to installed-app hook ordering, silently reintroducing the "every File denied" regression on v16 or a "every File granted" leak on v15 that unit tests (which fake the loop) can't see |
-| `test_session_gate_share_matrix.py` (deferred) | seeds an Optimus Session started by a plain Optimus User, then under `frappe.set_user` calls `api._session_action_gate(uuid, action="regenerate_reports")` as: the owner; a read-sharee (`frappe.share.add_docshare("Optimus Session", name, user, read=1)`); a write-sharee (`read=1, write=1`); a System Manager; a stranger with the Optimus User role; the owner restricted by a User Permission to a different session. Expects allow, deny, allow, allow, deny, deny; then `api.regenerate_reports` as the owner attaches a report | A Frappe permission-engine change (if_owner read, share rights, User Permission filtering) that the unit fakes in `optimus/tests/gate_fakes.py` cannot see |
+| ✓ `test_atomic_lua_merge_concurrent.py` (done in v0.12.1) | A concurrent test with a real Redis and real Lua. It checks the invariants of the three v0.7.x changes (the recording+status race, distinct job_ids, setdefault first-writer-wins, the fallback path) | Loss of fields when workers compete |
+| ✓ `test_regenerate_reports_idempotent.py` (done in v0.12.4) | Calls `api.regenerate_reports` twice and compares the two HTML outputs byte by byte (it patches `renderer._now_iso` for determinism). Confirms that the attachment is on `raw_report_file` and that a change to a session field gives different HTML. Also confirms that sessions with status Failed still render again | The re-render path gives the same bytes on consecutive calls. A silent cache or non-determinism breaks roll-forward after an upgrade |
+| ✓ `test_phase2_tool_orphan_recovery.py` (done in v0.12.5) | Leaks `sys.monitoring` tool 2 as `line_profiler` and calls `optimus._startup_probe_tool2()`. Asserts that the probe reclaims the leak (the tool is free and the events are clear). Also asserts that the probe respects the ownership of tools that are not line_profiler, and that it does nothing when tool 2 is free | The v0.7.x `fbf3179` fix holds after real worker restarts. Without it, a worker traces the lines of every later request, so the CPU peaks and the UI freezes |
+| ✓ `test_safe_report_self_contained_on_real_bench.py` (done in v0.12.6) | Renders a session with `api.regenerate_reports` and reads the attached HTML file from disk. Asserts that there are no remote-fetch URLs (`src=https?:` / `<link href=https?:` / `@import` / `url(http`) and no `<script>` tags (inline or external). Also asserts that there are no references to bench-local assets (`/assets/`, `/files/`, `/api/method/`) | The self-containment canary holds when assets go through the real Frappe file_manager paths. The report must stay usable when you send it to someone |
+| ✓ `test_janitor_sweeps_actually_delete.py` (done in v0.12.7) | Seeds Optimus Sessions with a set `started_at` and status, then runs `janitor.sweep_old_sessions`. Asserts that a 100-day Ready session is deleted, and that a Ready session at half of the retention period stays. Asserts that a 100-day Analyzing session stays, because only terminal states are deleted. Also asserts that attached File rows are deleted with their parent session | The daily retention cron really deletes (it does not only mark). Attached File rows do not become orphans. Active sessions stay, whatever their age |
+| `test_file_permission_hook.py` (deferred, PR-0b) | A real-bench `has_controller_permissions` check on a File, for the PR-0b fix. The details are below this table | A future change in Frappe core to the loop of `has_controller_permissions` (on either version), or a change to the order of installed-app hooks. Such a change can silently bring back the "every File denied" regression on v16, or an "every File granted" leak on v15. Unit tests (which fake the loop) cannot see it |
+| `test_session_gate_share_matrix.py` (deferred) | Seeds an Optimus Session that a plain Optimus User started. Then, under `frappe.set_user`, it calls `api._session_action_gate(uuid, action="regenerate_reports")` as six users. The first three are: the owner; a read-sharee (`frappe.share.add_docshare("Optimus Session", name, user, read=1)`); a write-sharee (`read=1, write=1`). The other three are: a System Manager; a stranger with the Optimus User role; the owner whom a User Permission restricts to a different session. It expects allow, deny, allow, allow, deny, deny. Then `api.regenerate_reports` as the owner attaches a report | A change in the Frappe permission engine (if_owner read, share rights, User Permission filters) that the unit fakes in `optimus/tests/gate_fakes.py` cannot see |
 
-Each is ~100-200 LOC. Pick the highest-impact one when you're picking
-work.
+`test_file_permission_hook.py` covers these cases:
+
+* a public non-Optimus File, for Guest or a stranger
+* an Optimus Session report file, for System Manager, for the recording user and
+  for a stranger
+* a read-sharee (DocShare, not a role), who is denied the `recordings_file`
+  snapshot
+
+It asserts that the PR-0b fix holds against the real hook merge and
+installed-app order of Frappe. The fix is
+`optimus.permissions.file_has_permission` that defers with `_no_objection()`
+(`True` on Frappe 16, `None` on Frappe 15), with `recordings_file` in
+`_GATED_FIELDS`.
+
+On a Frappe 15 bench it also asserts that the private File of another user stays
+denied. There, it also asserts that an own, shared or public File is allowed.
+The unit tests with a copied loop in
+`optimus/tests/test_permissions_file_hook.py` are not enough.
+
+Each deferred test is about 100-200 LOC. When you choose work, take the one with
+the highest impact.
 
 ## Justification rule
 
-Integration tests cost ~5 seconds of CI wall time each (cheap compared
-to the bench bootstrap) but they're harder to debug than unit tests,
-they're harder to keep deterministic and they raise the bar to
-contributing.
+Each integration test costs about 5 seconds of CI wall time. That is cheap
+compared to the bench bootstrap. But integration tests are harder to debug than
+unit tests, harder to keep deterministic, and they make contribution harder.
 
-**Before adding an integration test, ask: could a unit test have
-caught this?** If yes, write the unit test instead. The integration
-suite is reserved for behaviour that genuinely needs the inter-
-component handoff (Redis ↔ MariaDB ↔ RQ ↔ Optimus's own hooks).
+**Before you add an integration test, ask: can a unit test catch this?** If yes,
+write the unit test instead. Use the integration suite only for behaviour that
+really needs the handoff between components (Redis ↔ MariaDB ↔ RQ ↔ the hooks
+of Optimus).
