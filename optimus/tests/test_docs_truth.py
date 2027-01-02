@@ -74,6 +74,7 @@ _SLUG_CHECKED_DOCS: list[str] = [
 	"docs/REDIS-SCHEMA.md",
 	"docs/frappe-quality-review.md",
 	"docs/frappe-app-dev-idioms.md",
+	"SECURITY.md",
 ]
 
 
