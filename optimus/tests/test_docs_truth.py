@@ -598,6 +598,14 @@ _BLOCK_END = r"\n(?=[ \t]*(?:\n|#{1,6}[ \t]|[-*+][ \t]|\d+[.)][ \t]|\|))"
 # An HTML comment, or a code span. A code span can go over lines, but not over two blocks.
 _NOT_LINK_TEXT = re.compile(rf"<!--.*?-->|(`+)(?:(?!{_BLOCK_END}).)+?\1", re.S)
 
+# Each mkdocs.yml ``exclude_docs`` pattern and the paths under docs/ that it matches.
+_SITE_EXCLUDES = {
+	"optimus_raw_report_*.html": r"(.*/)?optimus_raw_report_[^/]*\.html",
+	"maintenance/": r"(.*/)?maintenance(/.*)?",
+	"/requirements.txt": r"requirements\.txt",
+}
+
+
 def _links(text):
 	"""(line number, target) for each link outside fenced blocks, code spans and HTML comments."""
 	prose = dict(_prose_lines(text))
@@ -659,6 +667,14 @@ def _has_anchor(path, anchor):
 	return _LINE_ANCHOR.fullmatch(anchor) is not None
 
 
+def _is_excluded_from_site(path):
+	docs = _APP / "docs"
+	if not path.is_relative_to(docs):
+		return False
+	relative = path.relative_to(docs).as_posix()
+	return any(re.fullmatch(pattern, relative) for pattern in _SITE_EXCLUDES.values())
+
+
 def _is_broken(source, target):
 	found = _link_target(source, target)
 	if found is None:
@@ -667,9 +683,25 @@ def _is_broken(source, target):
 	if path is None:
 		return True
 	resolved = path.resolve()
-	if not resolved.is_relative_to(_APP) or not path.exists():
+	if not resolved.is_relative_to(_APP) or not path.exists() or _is_excluded_from_site(resolved):
+		return True
+	if _is_broken_on_the_site(source, target, resolved):
 		return True
 	return bool(anchor) and not _has_anchor(path, unquote(anchor))
+
+
+def _is_broken_on_the_site(source, target, resolved):
+	"""A path link that works on GitHub but not on the site, which holds only the files of docs/.
+
+	A page of the site must use a full URL to name a file out of docs/, and cannot name a folder.
+	"""
+	docs = _APP / "docs"
+	if source.suffix != ".md" or not source.is_relative_to(docs):
+		return False
+	address = target.partition("#")[0].partition("?")[0]
+	if not address or re.match(r"[a-z][a-z0-9+.-]*:|//", address, re.I):
+		return False
+	return address.startswith("/") or not resolved.is_relative_to(docs) or resolved.is_dir()
 
 
 @pytest.mark.parametrize("path", _doc_paths(), ids=_rel)
@@ -725,6 +757,11 @@ def test_the_link_scan_reads_code_spans_and_comments(text, found):
 		("AI-FIXING.md#no-such-heading", True),
 		("no-such-file.md", True),
 		("../..", True),  # exists, but is outside the repository
+		("../optimus/analyze.py#L1-L9", True),  # out of docs/: broken on the site
+		("../SECURITY.md", True),
+		("../README.md#install", True),
+		("assets/", True),  # the site cannot link a folder
+		("/docs/AI-FIXING.md", True),
 		("https://github.com/aerele/optimus/blob/develop/SECURITY.md", False),
 		("https://github.com/aerele/optimus/blob/develop/no-such-file.md", True),
 		("https://github.com/aerele/optimus/raw/main/no-such-file.md", True),
@@ -742,10 +779,56 @@ def test_the_link_scan_reads_code_spans_and_comments(text, found):
 		("https://github.com/aerele/optimus/blob/main/SECURITY.md?plain=1#L1-L9", False),
 		("https://github.com/aerele/optimus/blob/main/SECURITY.md?plain=1#no-such-heading", True),
 		("https://github.com/aerele/optimus/blob/main/SECURITY.md#L1", True),
+		("maintenance/test-prune-2026-11.md", True),
+		("maintenance/", True),
+		("requirements.txt", True),
+		("optimus_raw_report_eb7d4af777c13a4e821529.html", True),
+		("https://aerele.github.io/optimus/maintenance/test-prune-2026-11/", True),
+		("https://github.com/aerele/optimus/blob/main/docs/requirements.txt", True),
 	],
 )
 def test_the_link_check_maps_each_target(target, broken):
 	assert _is_broken(_APP / "docs" / "AI-REFRESH.md", target) is broken
+
+
+@pytest.mark.parametrize("target", ["docs/AI-FIXING.md", "optimus/analyze.py#L1-L9"])
+def test_a_page_that_is_not_on_the_site_can_link_by_path(target):
+	assert not _is_broken(_APP / "README.md", target)
+
+
+def test_the_site_excludes_are_those_of_mkdocs():
+	# Read as text: yaml.safe_load cannot read the !!python/name tag in mkdocs.yml.
+	found = _exclude_patterns((_APP / "mkdocs.yml").read_text())
+	assert list(_SITE_EXCLUDES) == found, (
+		f"mkdocs.yml exclude_docs holds {found}. Make _SITE_EXCLUDES in this test equal to it."
+	)
+
+
+def _exclude_patterns(config):
+	"""The lines of the ``exclude_docs: |`` block. A blank line does not end the block."""
+	block = _match("mkdocs.yml", r"(?m)^exclude_docs: \|\n((?:[ \t]+\S.*\n|[ \t]*\n)+)", text=config)
+	return block[1].split()
+
+
+def test_the_exclude_reader_reads_past_a_blank_line():
+	assert _exclude_patterns("exclude_docs: |\n  a/\n\n  b.html\n\nvalidation:\n  links: 1\n") == ["a/", "b.html"]
+
+
+@pytest.mark.parametrize(
+	"path,excluded",
+	[
+		("docs/maintenance", True),
+		("docs/a/maintenance/b.md", True),
+		("docs/a/optimus_raw_report_1.html", True),
+		("docs/requirements.txt", True),
+		("docs/a/requirements.txt", False),
+		("docs/AI-FIXING.md", False),
+		("optimus/maintenance.py", False),
+		("requirements.txt", False),
+	],
+)
+def test_each_exclude_pattern_matches_like_mkdocs(path, excluded):
+	assert _is_excluded_from_site(_APP / path) is excluded
 
 
 @pytest.mark.parametrize("document", ["CHANGELOG.md", "SECURITY.md"])

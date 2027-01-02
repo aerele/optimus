@@ -1,0 +1,87 @@
+# Docs site: https://aerele.github.io/optimus/
+# Build with scripts/build_docs.sh. The pins are in docs/requirements.txt.
+site_name: Optimus
+site_description: A flow-aware performance profiler for Frappe and ERPNext.
+site_url: https://aerele.github.io/optimus/
+repo_url: https://github.com/aerele/optimus
+repo_name: aerele/optimus
+# A contribution starts on develop.
+edit_uri: edit/develop/docs/
+
+theme:
+  name: material
+  # Theme files that replace those of Material. They are not docs pages.
+  custom_dir: overrides
+  # System fonts: the site makes no font request to Google.
+  font: false
+  features:
+    - content.action.edit
+    - content.code.copy
+    - navigation.footer
+    - navigation.top
+    - navigation.tracking
+    - search.highlight
+    - search.suggest
+    - toc.follow
+
+nav:
+  - Home: index.md
+  - Use:
+      - Get started: getting-started.md
+      - Use Optimus: using-optimus.md
+      - The report: report.md
+      - Findings: findings.md
+      - Line profiling: line-profiling.md
+      - AI setup: ai-setup.md
+  - Configure:
+      - Configuration: configuration.md
+      - Site configuration: site-config.md
+      - Operations: operations.md
+      - Troubleshooting: troubleshooting.md
+  - Reference:
+      - Architecture: architecture.md
+      - AI fix suggestions: AI-FIXING.md
+      - AI refresh engine: AI-REFRESH.md
+      - Redis schema: REDIS-SCHEMA.md
+      - HMAC envelope: HMAC-ENVELOPE.md
+      - Frappe code review checklist: frappe-quality-review.md
+      - Frappe data-layer idioms: frappe-app-dev-idioms.md
+
+# Notes for maintainers. They are published, but they have no menu entry.
+not_in_nav: |
+  /assets/README.md
+  /samples/README.md
+
+plugins:
+  - search
+
+# Keep the default toc slugify: heading anchors must match the GitHub anchors.
+markdown_extensions:
+  # An ordered list keeps its start number after a fenced block.
+  - sane_lists
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+# Not published. The raw report is a test fixture (tests/test_pdf_export.py).
+exclude_docs: |
+  optimus_raw_report_*.html
+  maintenance/
+  /requirements.txt
+
+# `mkdocs build --strict` turns each warning into a failure.
+validation:
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
+  # A new page that is not in the nav fails the build.
+  nav:
+    omitted_files: warn
