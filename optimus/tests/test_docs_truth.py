@@ -69,6 +69,7 @@ _SLUG_CHECKED_DOCS: list[str] = [
 	"docs/AI-FIXING.md",
 	"docs/AI-REFRESH.md",
 	"docs/HMAC-ENVELOPE.md",
+	"docs/REDIS-SCHEMA.md",
 ]
 
 
