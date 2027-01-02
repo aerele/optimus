@@ -62,6 +62,7 @@ _NO_PHASE_WORDING_DOCS = [
 	"docs/REDIS-SCHEMA.md",
 	"docs/HMAC-ENVELOPE.md",
 	"docs/frappe-quality-review.md",
+	"docs/frappe-app-dev-idioms.md",
 ]
 
 # Pages where each heading must get the same anchor on GitHub and on the docs site. A file joins
@@ -72,6 +73,7 @@ _SLUG_CHECKED_DOCS: list[str] = [
 	"docs/HMAC-ENVELOPE.md",
 	"docs/REDIS-SCHEMA.md",
 	"docs/frappe-quality-review.md",
+	"docs/frappe-app-dev-idioms.md",
 ]
 
 
