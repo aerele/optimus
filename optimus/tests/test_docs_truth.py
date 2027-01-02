@@ -64,7 +64,9 @@ _NO_PHASE_WORDING_DOCS = [
 
 # Pages where each heading must get the same anchor on GitHub and on the docs site. A file joins
 # this list in the commit that rewrites or creates it.
-_SLUG_CHECKED_DOCS: list[str] = []
+_SLUG_CHECKED_DOCS: list[str] = [
+	"docs/AI-FIXING.md",
+]
 
 
 def _doc_paths():
